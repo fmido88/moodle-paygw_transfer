@@ -266,5 +266,22 @@ class order_test extends advanced_testcase {
         $notification = reset($SESSION->notifications);
         $this->assertStringContainsStringIgnoringCase('successful', $notification->message);
     }
-}
 
+    /**
+     * Two requests load the unpaid order, then both complete it: it is paid and delivered once.
+     */
+    public function test_payment_complete_once(): void {
+        global $DB;
+        $this->setUser($this->getDataGenerator()->create_user());
+        $orderid = $this->generator->create_order();
+
+        $first = new transfer_order($orderid);
+        $second = new transfer_order($orderid);
+        $first->payment_complete();
+        $second->payment_complete();
+
+        $this->assertTrue($second->is_success());
+        $this->assertEquals($first->get_paymentid(), $second->get_paymentid());
+        $this->assertEquals(1, $DB->count_records('payments', ['gateway' => 'transfer']));
+    }
+}

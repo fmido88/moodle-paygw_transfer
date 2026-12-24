@@ -108,5 +108,43 @@ class credit_test extends advanced_testcase {
     }
 
     // Note: Full process_payment requires enrol_wallet integration; test DB state changes
-}
 
+    /**
+     * A transfer used by another request after the form was validated does not top up the wallet again.
+     */
+    public function test_transfer_is_used_once(): void {
+        global $DB, $USER;
+        if (!class_exists(\enrol_wallet\local\wallet\balance_op::class)) {
+            $this->markTestSkipped('Needs enrol_wallet.');
+        }
+
+        $time = time();
+        $this->generator->create_message(200.0, '01012345678', $time);
+        credit::mock_submit([
+            'gateway'  => 1,
+            'sender'   => '01012345678',
+            'amount'   => 200.0,
+            'day'      => $time,
+            'return'   => '/testreturn',
+            'category' => 0,
+        ]);
+
+        // Both forms are valid: the transfer is not used yet.
+        $first = new credit(null, ['type' => credit::WALLET]);
+        $second = new credit(null, ['type' => credit::WALLET]);
+        $this->assertNotEmpty($first->get_data());
+        $this->assertNotEmpty($second->get_data());
+
+        $first->process();
+        $credits = $DB->count_records('enrol_wallet_transactions', ['userid' => $USER->id, 'type' => 'credit']);
+        $this->assertGreaterThan(0, $credits);
+
+        try {
+            $second->process();
+            $this->fail('The transfer must not be used again.');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('usedbefore', $e->errorcode);
+        }
+        $this->assertEquals($credits, $DB->count_records('enrol_wallet_transactions', ['userid' => $USER->id, 'type' => 'credit']));
+    }
+}

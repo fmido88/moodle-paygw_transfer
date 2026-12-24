@@ -19,6 +19,7 @@ namespace paygw_transfer\local\order;
 use core\exception\coding_exception;
 use core\exception\moodle_exception;
 use core\lang_string;
+use core\lock\lock_config;
 use core\url;
 use core\user;
 use core_payment\helper;
@@ -464,10 +465,40 @@ abstract class base {
     /**
      * Save the payment and process the order
      * This will automatically update the record.
+     * An order is delivered once, even if two requests complete it at the same time.
      * @param bool $checkrecord
      * @param bool $checksuccess Check if the order is already marked as success.
      */
     public function payment_complete(bool $checkrecord = false, bool $checksuccess = true): void {
+        global $DB;
+
+        $lock = lock_config::get_lock_factory('paygw_transfer')->get_lock($this->get_orders_table_name() . '_' . $this->id, 30);
+
+        if (!$lock) {
+            throw new moodle_exception('locktimeout');
+        }
+
+        try {
+            // Another request may have completed the order. Only these fields: the others may have changes not saved yet.
+            $record = $DB->get_record($this->get_orders_table_name(), ['id' => $this->id], 'id, status, paymentid', MUST_EXIST);
+
+            if (!empty($record->paymentid)) {
+                $this->status = $record->status;
+                $this->paymentid = (int)$record->paymentid;
+            }
+
+            $this->save_and_deliver($checkrecord, $checksuccess);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * Save the payment and deliver the order. Must be called from payment_complete() only, which holds the lock.
+     * @param bool $checkrecord
+     * @param bool $checksuccess Check if the order is already marked as success.
+     */
+    private function save_and_deliver(bool $checkrecord, bool $checksuccess): void {
         if ($checkrecord) {
             // Update any change in the status.
             $this->load_record_data(true);

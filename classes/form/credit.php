@@ -25,6 +25,8 @@
 namespace paygw_transfer\form;
 
 use core\exception\coding_exception;
+use core\exception\moodle_exception;
+use core\lock\lock_config;
 use core\url;
 use paygw_transfer\local\messages\message;
 use paygw_transfer\local\order\order;
@@ -298,13 +300,63 @@ class credit extends \moodleform {
      * @return void
      */
     public function process() {
-        global $USER, $DB, $SITE;
+        global $USER, $SITE;
         if (!$data = $this->get_data()) {
             return;
         }
         $records = static::get_message_records($data);
 
-        $message = new message(array_pop($records)->id);
+        if (empty($records)) {
+            // Used by another request after the validation of the form.
+            throw new moodle_exception('usedbefore', 'paygw_transfer');
+        }
+
+        // A transfer pays once, even if it is submitted from two devices at the same time.
+        $messageid = array_pop($records)->id;
+        $lock = lock_config::get_lock_factory('paygw_transfer')->get_lock("message_$messageid", 30);
+
+        if (!$lock) {
+            throw new moodle_exception('locktimeout');
+        }
+
+        try {
+            $message = new message($messageid);
+
+            if ($message->is_done()) {
+                throw new moodle_exception('usedbefore', 'paygw_transfer');
+            }
+
+            [$msg, $redirect] = $this->use_message($message, $data);
+            $message->completed(subject: "Added by " . fullname($USER));
+        } finally {
+            $lock->release();
+        }
+
+        $params = [
+                    'sender'   => $data->sender ?? $data->address,
+                    'amount'   => $data->amount,
+                    'timefrom' => $data->day,
+                    'timeto'   => $data->day + DAYSECS - 1,
+                    'subject'  => "$message->subject in $SITE->fullname",
+                ];
+        paygw_transfer_other_mark_done($params);
+
+        static::save_sender($data->sender ?? $data->address);
+        if (!PHPUNIT_TEST) {
+            redirect($redirect, $msg, null, 'success');
+        }
+    }
+
+    /**
+     * Pay the order or top up the wallet with a transfer. Must be called from process() only, which holds the lock.
+     * @param message $message
+     * @param stdClass $data the submitted data.
+     * @return array the text to display and where to go next.
+     */
+    private function use_message(message $message, stdClass $data): array {
+        $msg = '';
+        $redirect = null;
+
         switch ($this->usetype) {
             case self::PAYMENT:
                 $order = new order($data->orderid);
@@ -333,21 +385,7 @@ class credit extends \moodleform {
                 break; // Already thrown error in the definition.
         }
 
-        $message->completed(subject: "Added by " . fullname($USER));
-
-        $params = [
-                    'sender'   => $data->sender ?? $data->address,
-                    'amount'   => $data->amount,
-                    'timefrom' => $data->day,
-                    'timeto'   => $data->day + DAYSECS - 1,
-                    'subject'  => "$message->subject in $SITE->fullname",
-                ];
-        paygw_transfer_other_mark_done($params);
-
-        static::save_sender($data->sender ?? $data->address);
-        if (!PHPUNIT_TEST) {
-            redirect($redirect, $msg, null, 'success');
-        }
+        return [$msg, $redirect];
     }
 
     /**
