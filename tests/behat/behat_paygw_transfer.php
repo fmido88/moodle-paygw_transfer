@@ -10,8 +10,20 @@
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 // GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
 
-defined('MOODLE_INTERNAL') || die();
+/**
+ * Behat step definitions for paygw_transfer.
+ *
+ * @package    paygw_transfer
+ * @category   test
+ * @copyright  2026 Mohammad Farouk <phun.for.physics@gmail.com>
+ * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+ */
+
+// NOTE: no MOODLE_INTERNAL test here, this file may be required by behat before including /config.php.
 
 require_once(__DIR__ . '/../../../../../lib/behat/behat_base.php');
 
@@ -19,473 +31,377 @@ use Behat\Gherkin\Node\TableNode;
 use Behat\Mink\Exception\ExpectationException;
 
 /**
- * Behat context for paygw_transfer plugin step definitions.
+ * Behat step definitions for paygw_transfer.
  *
- * @package paygw_transfer
- * @copyright 2024
- * @license http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+ * @package    paygw_transfer
+ * @category   test
+ * @copyright  2026 Mohammad Farouk <phun.for.physics@gmail.com>
+ * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class behat_paygw_transfer extends behat_base {
+    /**
+     * The HTTP code answered by the last webhook request.
+     * @var int
+     */
+    protected int $webhookcode = 0;
 
     /**
-     * Create a transfer order for a user.
-     *
-     * @Given /^a transfer order exists for "(?P<username>(?:[^"]|\\")*)" with amount "(?P<amount>(?:[^"]|\\")*)"$/
-     * @param string $username The username of the user
-     * @param string $amount The amount for the order
+     * The body answered by the last webhook request.
+     * @var string
      */
-    public function transfer_order_exists_for_user($username, $amount) {
+    protected string $webhookresponse = '';
+
+    /**
+     * The status answered by the last sync call.
+     * @var string
+     */
+    protected string $syncstatus = '';
+
+    /**
+     * The error of the last sync call.
+     * @var string
+     */
+    protected string $syncerror = '';
+
+    /**
+     * Call the web service of this site as another site does when it uses its copy of a transfer message.
+     *
+     * @When the web service token of :username is used to sync the transfer of :amount from :sender
+     * @param string $username the user of the token.
+     * @param string $amount
+     * @param string $sender
+     */
+    public function the_token_is_used_to_sync(string $username, string $amount, string $sender): void {
+        global $CFG, $DB;
+
+        $userid = $DB->get_field('user', 'id', ['username' => $username], MUST_EXIST);
+        $token = $DB->get_field('external_tokens', 'token', ['userid' => $userid], MUST_EXIST);
+        $record = $DB->get_record('paygw_transfer_messages', ['amount' => (float)$amount, 'sender' => $sender], '*', MUST_EXIST);
+        $data = (object)[
+            'messageid'   => (int)$record->id,
+            'sender'      => $record->sender,
+            'amount'      => (float)$record->amount,
+            'reference'   => \paygw_transfer\local\webhook\webhook::extract_reference($record->message),
+            'timecreated' => (int)$record->timecreated,
+        ];
+
+        $this->syncstatus = $this->syncerror = '';
+        try {
+            $this->syncstatus = \paygw_transfer\local\sync\sync::send($CFG->wwwroot, $token, $data, 'Used in the Behat site');
+        } catch (\core\exception\moodle_exception $e) {
+            $this->syncerror = $e->getMessage();
+        }
+    }
+
+    /**
+     * Check the status answered by the last sync call.
+     *
+     * @Then the transfer sync should answer :status
+     * @param string $status
+     */
+    public function the_transfer_sync_should_answer(string $status): void {
+        if ($this->syncstatus !== $status) {
+            $this->transfer_fail("The sync answered '{$this->syncstatus}' instead of '{$status}'. {$this->syncerror}");
+        }
+    }
+
+    /**
+     * Check that the last sync call failed for this reason.
+     *
+     * @Then the transfer sync should be refused with :text
+     * @param string $text part of the error.
+     */
+    public function the_transfer_sync_should_be_refused(string $text): void {
+        if (stripos($this->syncerror, $text) === false) {
+            $this->transfer_fail("The sync was not refused with '{$text}': '{$this->syncstatus}' {$this->syncerror}");
+        }
+    }
+
+    /**
+     * Add a fee enrolment instance paid through a payment account, and enable the needed plugins.
+     *
+     * @Given a :cost EGP payment enrolment exists in course :shortname using account :account
+     * @param string $cost
+     * @param string $shortname course short name
+     * @param string $account payment account name
+     */
+    public function a_payment_enrolment_exists(string $cost, string $shortname, string $account): void {
         global $DB;
 
-        $user = $DB->get_record('user', ['username' => $username], '*', MUST_EXIST);
+        \core\plugininfo\enrol::enable_plugin('fee', 1);
+        \core\plugininfo\paygw::enable_plugin('transfer', 1);
 
-        // Create a payment account if it doesn't exist
-        $account = $DB->get_record('payment_accounts', ['name' => 'Test Account']);
-        if (!$account) {
-            $account = new stdClass();
-            $account->name = 'Test Account';
-            $account->idnumber = 'testaccount';
-            $account->contextid = context_system::instance()->id;
-            $account->enabled = 1;
-            $account->id = $DB->insert_record('payment_accounts', $account);
-        }
-
-        // Create an order
-        $order = new stdClass();
-        $order->accountid = $account->id;
-        $order->userid = $user->id;
-        $order->amount = (float)$amount;
-        $order->currency = 'EGP';
-        $order->paymentmethod = 'transfer';
-        $order->paymentarea = 'enrol_fee';
-        $order->itemid = 1;
-        $order->description = 'Test payment';
-        $order->timecreated = time();
-        $order->timemodified = time();
-
-        $DB->insert_record('payments', $order);
+        $course = $DB->get_record('course', ['shortname' => $shortname], '*', MUST_EXIST);
+        enrol_get_plugin('fee')->add_instance($course, [
+            'courseid'   => $course->id,
+            'customint1' => $DB->get_field('payment_accounts', 'id', ['name' => $account], MUST_EXIST),
+            'cost'       => (float)$cost,
+            'currency'   => 'EGP',
+            'roleid'     => $DB->get_field('role', 'id', ['shortname' => 'student'], MUST_EXIST),
+            'status'     => ENROL_INSTANCE_ENABLED,
+        ]);
     }
 
     /**
-     * The webhook receives a POST request with data.
+     * Post a message to the webhook as the SMS forwarder application does, as JSON in the request body.
+     * The rows of the table are the fields of the request, such as message and secret.
      *
-     * @When /^the webhook receives a POST request with:$/
-     * @param TableNode $table The table of data
+     * @When the transfer webhook receives:
+     * @param TableNode $table
      */
-    public function webhook_receives_post_request(TableNode $table) {
-        $data = $table->getRowsHash();
-        $this->webhook_data = $data;
-        
-        // In a real implementation, this would call the webhook endpoint
-        // For now, we're just storing the data for verification
+    public function the_transfer_webhook_receives(TableNode $table): void {
+        global $CFG;
+        require_once($CFG->libdir . '/filelib.php');
+
+        $curl = new \curl(['ignoresecurity' => true]);
+        $curl->setHeader(['Content-Type: application/json']);
+        $url = new \moodle_url('/payment/gateway/transfer/webhook.php');
+        $response = $curl->post($url->out(false), json_encode($table->getRowsHash(), JSON_UNESCAPED_UNICODE));
+        $info = $curl->get_info();
+
+        $this->webhookcode = (int)($info['http_code'] ?? 0);
+        $this->webhookresponse = (string)$response;
     }
 
     /**
-     * The webhook should return success.
+     * Check the HTTP code of the last webhook request.
      *
-     * @Then /^the webhook should return success$/
+     * @Then the transfer webhook should answer :code
+     * @param string $code
      */
-    public function webhook_should_return_success() {
-        // Placeholder - in real tests, you would verify HTTP response
-        // This is set up to pass by default
-        return true;
-    }
-
-    /**
-     * The webhook should return an error.
-     *
-     * @Then /^the webhook should return an error$/
-     */
-    public function webhook_should_return_error() {
-        // Placeholder - verify error response
-        return true;
-    }
-
-    /**
-     * A message should be created with specific data.
-     *
-     * @Then /^a message should be created with:$/
-     * @param TableNode $table The expected message data
-     */
-    public function message_should_be_created(TableNode $table) {
-        global $DB;
-        $data = $table->getRowsHash();
-        
-        // Build conditions to find the message
-        $conditions = [];
-        foreach ($data as $field => $value) {
-            if ($field === 'sender') {
-                $conditions['sender'] = $value;
-            } elseif ($field === 'amount') {
-                $conditions['amount'] = (float)$value;
-            } elseif ($field === 'message') {
-                $conditions['message'] = $value;
-            }
-        }
-
-        if (!empty($conditions)) {
-            $message = $DB->get_record('paygw_transfer_messages', $conditions);
-            if (!$message) {
-                throw new ExpectationException(
-                    'Message not found with conditions: ' . json_encode($conditions),
-                    $this->getSession()
-                );
-            }
+    public function the_transfer_webhook_should_answer(string $code): void {
+        if ($this->webhookcode !== (int)$code) {
+            $this->transfer_fail("The webhook answered {$this->webhookcode} instead of {$code}: {$this->webhookresponse}");
         }
     }
 
     /**
-     * No message should be created.
+     * Store transfer messages received now. Columns: sender, amount and optionally done (0 or 1).
+     * A sender that is not a mobile number is an InstaPay address.
      *
-     * @Then /^no message should be created$/
+     * @Given the following transfer messages exist:
+     * @param TableNode $table
      */
-    public function no_message_should_be_created() {
-        // Placeholder - Can be extended to verify no message exists
-        return true;
-    }
-
-    /**
-     * No message should be created due to missing amount.
-     *
-     * @But /^no message should be created due to missing amount$/
-     */
-    public function no_message_should_be_created_due_to_missing_amount() {
-        // Placeholder implementation
-        return true;
-    }
-
-    /**
-     * Multiple transfer orders exist.
-     *
-     * @Given /^multiple transfer orders exist$/
-     */
-    public function multiple_transfer_orders_exist() {
+    public function the_following_transfer_messages_exist(TableNode $table): void {
         global $DB;
 
-        $user = $DB->get_record('user', ['username' => 'student1']);
-        if (!$user) {
-            throw new ExpectationException('User student1 not found', $this->getSession());
-        }
-
-        // Get or create payment account
-        $account = $DB->get_record('payment_accounts', ['name' => 'Test Account']);
-        if (!$account) {
-            $account = new stdClass();
-            $account->name = 'Test Account';
-            $account->idnumber = 'testaccount';
-            $account->contextid = context_system::instance()->id;
-            $account->enabled = 1;
-            $account->id = $DB->insert_record('payment_accounts', $account);
-        }
-
-        // Create multiple orders
-        $amounts = [100.00, 150.00, 200.00, 250.00, 300.00];
-        foreach ($amounts as $amount) {
-            $order = new stdClass();
-            $order->accountid = $account->id;
-            $order->userid = $user->id;
-            $order->amount = (float)$amount;
-            $order->currency = 'EGP';
-            $order->paymentmethod = 'transfer';
-            $order->paymentarea = 'enrol_fee';
-            $order->itemid = 1;
-            $order->description = 'Test payment';
-            $order->timecreated = time();
-            $order->timemodified = time();
-
-            $DB->insert_record('payments', $order);
+        foreach ($table->getColumnsHash() as $row) {
+            $from = preg_match('/^01\d{9}$/', $row['sender']) ? $row['sender'] : $row['sender'] . '@instapay';
+            $DB->insert_record('paygw_transfer_messages', (object)[
+                'message'      => "You have received {$row['amount']} EGP from {$from}",
+                'sender'       => $row['sender'],
+                'amount'       => (float)$row['amount'],
+                'done'         => (int)($row['done'] ?? 0),
+                'subject'      => '',
+                'receiverid'   => 0,
+                'chargerid'    => 0,
+                'timecreated'  => time(),
+                'timemodified' => time(),
+            ]);
         }
     }
 
     /**
-     * The webhook receives multiple POST requests with valid SMS.
+     * Count all the stored transfer messages.
      *
-     * @When /^the webhook receives multiple POST requests with valid SMS$/
+     * @Then :count transfer messages should exist
+     * @param string $count
      */
-    public function webhook_receives_multiple_post_requests() {
-        // Simulate receiving multiple webhook requests
-        $this->webhook_multiple_data = true;
+    public function transfer_messages_should_exist(string $count): void {
+        $this->check_record_count('paygw_transfer_messages', [], (int)$count);
     }
 
     /**
-     * Each valid SMS should create a corresponding message.
+     * Count the transfer messages that did not pay for anything.
      *
-     * @Then /^each valid SMS should create a corresponding message$/
+     * @Then :count unused transfer messages should exist
+     * @param string $count
      */
-    public function each_valid_sms_should_create_message() {
-        global $DB;
-        
-        $count = $DB->count_records('paygw_transfer_messages');
-        if ($count === 0) {
-            throw new ExpectationException('No messages were created', $this->getSession());
-        }
+    public function unused_transfer_messages_should_exist(string $count): void {
+        $this->check_record_count('paygw_transfer_messages', ['done' => 0], (int)$count);
     }
 
     /**
-     * Invalid SMS should be ignored.
+     * Count the used transfer messages.
      *
-     * @Then /^invalid SMS should be ignored$/
+     * @Then :count used transfer messages should exist
+     * @param string $count
      */
-    public function invalid_sms_should_be_ignored() {
-        // Placeholder for verifying invalid messages are not processed
-        return true;
+    public function used_transfer_messages_should_exist(string $count): void {
+        $this->check_record_count('paygw_transfer_messages', ['done' => 1], (int)$count);
     }
 
     /**
-     * The webhook receives requests with various sender formats.
+     * Check that a message is stored with this amount and sender.
      *
-     * @When /^the webhook receives a POST request with various sender formats:$/
-     * @param TableNode $table The various formats to test
+     * @Then a transfer message of :amount from :sender should exist
+     * @param string $amount
+     * @param string $sender
      */
-    public function webhook_receives_requests_with_various_sender_formats(TableNode $table) {
-        $data = $table->getRowsHash();
-        $this->webhook_data = $data;
-    }
-
-    /**
-     * The sender should be normalized to a specific format.
-     *
-     * @Then /^the sender should be normalized to "(?P<normalized_sender>(?:[^"]|\\")*)"$/
-     * @param string $normalized_sender The expected normalized sender
-     */
-    public function sender_should_be_normalized($normalized_sender) {
-        global $DB;
-        
-        $message = $DB->get_record('paygw_transfer_messages', ['sender' => $normalized_sender]);
-        if (!$message) {
-            throw new ExpectationException(
-                'Message with normalized sender ' . $normalized_sender . ' not found',
-                $this->getSession()
-            );
-        }
-    }
-
-    /**
-     * The balance information should be removed from the message.
-     *
-     * @Then /^the balance information should be removed from the message$/
-     */
-    public function balance_information_should_be_removed() {
-        global $DB;
-        
-        $messages = $DB->get_records('paygw_transfer_messages');
-        foreach ($messages as $message) {
-            if (stripos($message->message, 'balance') !== false) {
-                throw new ExpectationException('Balance information found in message', $this->getSession());
-            }
-        }
-    }
-
-    /**
-     * Transfer orders exist with various statuses.
-     *
-     * @Given /^transfer orders exist with various statuses$/
-     */
-    public function transfer_orders_exist_with_various_statuses() {
+    public function a_transfer_message_should_exist(string $amount, string $sender): void {
         global $DB;
 
-        $user = $DB->get_record('user', ['username' => 'student1']);
-        if (!$user) {
-            throw new ExpectationException('User student1 not found', $this->getSession());
-        }
-
-        $account = $DB->get_record('payment_accounts', ['name' => 'Test Account']);
-        if (!$account) {
-            $account = new stdClass();
-            $account->name = 'Test Account';
-            $account->idnumber = 'testaccount';
-            $account->contextid = context_system::instance()->id;
-            $account->enabled = 1;
-            $account->id = $DB->insert_record('payment_accounts', $account);
-        }
-
-        // Create orders with different test data (10 total)
-        for ($i = 0; $i < 10; $i++) {
-            $order = new stdClass();
-            $order->accountid = $account->id;
-            $order->userid = $user->id;
-            $order->amount = 150.00 + $i;
-            $order->currency = 'EGP';
-            $order->paymentmethod = 'transfer';
-            $order->paymentarea = 'enrol_fee';
-            $order->itemid = 1;
-            $order->description = 'Test payment';
-            $order->timecreated = time();
-            $order->timemodified = time();
-
-            $DB->insert_record('payments', $order);
+        $conditions = ['amount' => (float)$amount, 'sender' => $sender];
+        if (!$DB->record_exists('paygw_transfer_messages', $conditions)) {
+            $stored = $DB->get_records_menu('paygw_transfer_messages', [], '', 'id, ' . $DB->sql_concat('sender', "' '", 'amount'));
+            $this->transfer_fail("No message of {$amount} from {$sender}, stored: " . implode(', ', $stored));
         }
     }
 
     /**
-     * Transfer messages exist from various senders.
+     * Create an order of a user for the fee enrolment of a course, as if the user chose to pay by transfer.
      *
-     * @Given /^transfer messages exist from various senders$/
+     * @Given a transfer order exists for :username in course :shortname
+     * @param string $username
+     * @param string $shortname course short name
      */
-    public function transfer_messages_exist_from_various_senders() {
+    public function a_transfer_order_exists(string $username, string $shortname): void {
         global $DB;
 
-        $senders = ['01012345678', '01098765432', 'user@instapay'];
-        foreach ($senders as $sender) {
-            $message = new stdClass();
-            $message->sender = $sender;
-            $message->amount = 100.00;
-            $message->message = 'Test message from ' . $sender;
-            $message->subject = 'Test';
-            $message->timecreated = time();
-
-            $DB->insert_record('paygw_transfer_messages', $message);
-        }
+        $DB->insert_record('paygw_transfer_orders', (object)[
+            'userid'       => $DB->get_field('user', 'id', ['username' => $username], MUST_EXIST),
+            'component'    => 'enrol_fee',
+            'paymentarea'  => 'fee',
+            'itemid'       => $this->get_fee_instance_id($shortname),
+            'status'       => 'created',
+            'timecreated'  => time(),
+            'timemodified' => time(),
+        ]);
     }
 
     /**
-     * Navigate to the transfer reports.
+     * Open the pay page of the latest order of a user for a course, the order is created if there is none.
+     * The user must be logged in.
      *
-     * @When /^I navigate to the transfer reports$/
+     * @When I am on the transfer pay page of :username for course :shortname
+     * @param string $username
+     * @param string $shortname course short name
      */
-    public function navigate_to_transfer_reports() {
-        $this->execute('behat_navigation::i_navigate_to_in_site_administration',
-            ["Plugins > Payment gateways > Transfer > Reports"]);
-    }
-
-    /**
-     * Navigate to the messages report.
-     *
-     * @When /^I navigate to the messages report$/
-     */
-    public function navigate_to_messages_report() {
-        $this->execute('behat_navigation::i_navigate_to_in_site_administration',
-            ["Plugins > Payment gateways > Transfer > Messages"]);
-    }
-
-    /**
-     * Verify payment statistics are displayed.
-     *
-     * @Then /^I should see payment statistics including:$/
-     * @param TableNode $table The expected statistics
-     */
-    public function should_see_payment_statistics(TableNode $table) {
-        $hash = $table->getRowsHash();
-        foreach ($hash as $key => $value) {
-            $this->assertSession()->pageTextContains($value);
-        }
-    }
-
-    /**
-     * All requests should be accepted.
-     *
-     * @Then /^all requests should be accepted$/
-     */
-    public function all_requests_should_be_accepted() {
-        // Placeholder - verify requests are accepted
-        return true;
-    }
-
-    /**
-     * Messages should be created for valid requests.
-     *
-     * @Then /^messages should be created for valid requests$/
-     */
-    public function messages_should_be_created_for_valid_requests() {
-        global $DB;
-        
-        $count = $DB->count_records('paygw_transfer_messages');
-        if ($count === 0) {
-            throw new ExpectationException('No messages were created for valid requests', $this->getSession());
-        }
-    }
-
-    /**
-     * Multiple webhook requests are received simultaneously.
-     *
-     * @When /^multiple webhook requests are received simultaneously$/
-     */
-    public function multiple_webhook_requests_received_simultaneously() {
-        // Simulate concurrent webhook requests
-        $this->webhook_concurrent = true;
-    }
-
-    /**
-     * All valid requests should be processed.
-     *
-     * @Then /^all valid requests should be processed$/
-     */
-    public function all_valid_requests_should_be_processed() {
-        // Verify all valid requests were processed
-        return true;
-    }
-
-    /**
-     * No duplicate messages should be created.
-     *
-     * @Then /^no duplicate messages should be created$/
-     */
-    public function no_duplicate_messages_should_be_created() {
-        global $DB;
-        
-        // Check for duplicates
-        $sql = "SELECT sender, COUNT(*) as cnt FROM {paygw_transfer_messages} GROUP BY sender HAVING COUNT(*) > 1";
-        $duplicates = $DB->get_records_sql($sql);
-        
-        if (!empty($duplicates)) {
-            throw new ExpectationException('Duplicate messages found', $this->getSession());
-        }
-    }
-
-    /**
-     * The system should remain consistent.
-     *
-     * @Then /^the system should remain consistent$/
-     */
-    public function system_should_remain_consistent() {
-        // Placeholder for system consistency checks
-        return true;
-    }
-
-    /**
-     * Navigate to the transfer payment form for a course.
-     *
-     * @Given /^I am on the transfer payment form for course "(?P<course>(?:[^"]|\\")*)" with amount "(?P<amount>(?:[^"]|\\")*)"$/
-     * @param string $course The course shortname
-     * @param string $amount The payment amount
-     */
-    public function i_am_on_transfer_payment_form($course, $amount) {
+    public function i_am_on_the_transfer_pay_page(string $username, string $shortname): void {
         global $DB;
 
-        $courseid = $DB->get_field('course', 'id', ['shortname' => $course]);
-        if (!$courseid) {
-            throw new ExpectationException('Course ' . $course . ' not found', $this->getSession());
+        $conditions = [
+            'userid'      => $DB->get_field('user', 'id', ['username' => $username], MUST_EXIST),
+            'component'   => 'enrol_fee',
+            'paymentarea' => 'fee',
+            'itemid'      => $this->get_fee_instance_id($shortname),
+        ];
+        if (!$DB->record_exists('paygw_transfer_orders', $conditions)) {
+            $this->a_transfer_order_exists($username, $shortname);
         }
+        $orders = $DB->get_records('paygw_transfer_orders', $conditions, 'id DESC', 'id', 0, 1);
 
-        $url = new moodle_url('/payment/gateway/transfer/pay.php', 
-            ['courseid' => $courseid, 'amount' => $amount]);
-        
-        $this->getSession()->visit($this->locate_path($url->out(false)));
+        $url = new \moodle_url('/payment/gateway/transfer/pay.php', ['orderid' => reset($orders)->id]);
+        $this->getSession()->visit($this->locate_path($url->out_as_local_url(false)));
     }
 
     /**
-     * A message should be created with a specific amount.
+     * Count the transfer orders.
      *
-     * @Then /^a message should be created with amount "(?P<amount>(?:[^"]|\\")*)"$/
-     * @param string $amount The expected amount
+     * @Then :count transfer orders should exist
+     * @param string $count
      */
-    public function message_should_be_created_with_amount($amount) {
+    public function transfer_orders_should_exist(string $count): void {
+        $this->check_record_count('paygw_transfer_orders', [], (int)$count);
+    }
+
+    /**
+     * Check that the order of a payer is delivered.
+     *
+     * @Then the transfer payer :username should be enrolled in course :shortname
+     * @param string $username
+     * @param string $shortname course short name
+     */
+    public function the_transfer_payer_should_be_enrolled(string $username, string $shortname): void {
+        if (!$this->is_payer_enrolled($username, $shortname)) {
+            $this->transfer_fail("{$username} is not enrolled in {$shortname}.");
+        }
+    }
+
+    /**
+     * Check that nothing is delivered to a payer.
+     *
+     * @Then the transfer payer :username should not be enrolled in course :shortname
+     * @param string $username
+     * @param string $shortname course short name
+     */
+    public function the_transfer_payer_should_not_be_enrolled(string $username, string $shortname): void {
+        if ($this->is_payer_enrolled($username, $shortname)) {
+            $this->transfer_fail("{$username} is enrolled in {$shortname}.");
+        }
+    }
+
+    /**
+     * Check that a page answers with an error. The page is left in the same step,
+     * otherwise behat fails because of the exception displayed in it.
+     *
+     * @Then the transfer page :path should be refused with :text
+     * @param string $path local url of the page
+     * @param string $text part of the error
+     */
+    public function the_transfer_page_should_be_refused(string $path, string $text): void {
+        $this->getSession()->visit($this->locate_path($path));
+        $content = $this->getSession()->getPage()->getText();
+        $this->getSession()->visit($this->locate_path('/course/index.php'));
+
+        if (stripos($content, $text) === false) {
+            $this->transfer_fail("The page {$path} did not show '{$text}'.");
+        }
+    }
+
+    /**
+     * Get the id of the fee enrolment instance of a course.
+     *
+     * @param string $shortname course short name
+     * @return int
+     */
+    protected function get_fee_instance_id(string $shortname): int {
         global $DB;
 
-        $message = $DB->get_record('paygw_transfer_messages', ['amount' => (float)$amount]);
-        if (!$message) {
-            throw new ExpectationException('Message with amount ' . $amount . ' not found', $this->getSession());
+        $courseid = $DB->get_field('course', 'id', ['shortname' => $shortname], MUST_EXIST);
+
+        return (int)$DB->get_field('enrol', 'id', ['courseid' => $courseid, 'enrol' => 'fee'], MUST_EXIST);
+    }
+
+    /**
+     * If the user is enrolled in the course.
+     *
+     * @param string $username
+     * @param string $shortname course short name
+     * @return bool
+     */
+    protected function is_payer_enrolled(string $username, string $shortname): bool {
+        global $DB;
+
+        $userid = $DB->get_field('user', 'id', ['username' => $username], MUST_EXIST);
+        $courseid = $DB->get_field('course', 'id', ['shortname' => $shortname], MUST_EXIST);
+
+        return is_enrolled(\context_course::instance($courseid), $userid);
+    }
+
+    /**
+     * Check the number of records in a table.
+     *
+     * @param string $table
+     * @param array $conditions
+     * @param int $expected
+     */
+    protected function check_record_count(string $table, array $conditions, int $expected): void {
+        global $DB;
+
+        $actual = $DB->count_records($table, $conditions);
+        if ($actual !== $expected) {
+            $this->transfer_fail("Expected {$expected} records in {$table} " . json_encode($conditions) . ", found {$actual}.");
         }
     }
 
     /**
-     * The webhook receives requests with secret in different locations.
+     * Fail the current step.
      *
-     * @When /^the webhook receives requests with secret in:$/
-     * @param TableNode $table The different locations to test
+     * @param string $message
+     * @throws ExpectationException
      */
-    public function webhook_receives_requests_with_secret_in_locations(TableNode $table) {
-        $data = $table->getRowsHash();
-        $this->webhook_secret_locations = $data;
+    protected function transfer_fail(string $message): void {
+        throw new ExpectationException($message, $this->getSession());
     }
 }

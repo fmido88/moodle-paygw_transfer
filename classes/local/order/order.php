@@ -16,6 +16,7 @@
 
 namespace paygw_transfer\local\order;
 
+use core\exception\moodle_exception;
 use paygw_transfer\local\messages\message;
 
 /**
@@ -77,13 +78,40 @@ class order extends base {
         \core\notification::success(get_string('payment_successful', 'paygw_transfer'));
     }
     #[\Override()]
-    public function payment_complete(bool $checkrecord = false, bool $checksuccess = true): void {
-        parent::payment_complete($checkrecord, $checksuccess);
-        if (!$msgid = $this->get_messageid()) {
-            return;
+    public function payment_complete(bool $checkrecord = false, bool $checksuccess = true): bool {
+        if (!parent::payment_complete($checkrecord, $checksuccess)) {
+            return false;
         }
+
+        if (!$msgid = $this->get_messageid()) {
+            return true;
+        }
+
         $message = new message($msgid);
         $message->completed($this->get_userid(), 0, "Completed by payment with id: " . $this->get_paymentid());
+        return true;
+    }
+
+    /**
+     * Pay this order with a transfer. If the order is already paid, the transfer stays unused.
+     * @param int $messageid
+     * @throws moodle_exception if the transfer is used before or the order is already paid.
+     * @return void
+     */
+    public function pay_with_message(int $messageid): void {
+        message::use_once($messageid, function(message $message) {
+            $old = $this->get_messageid();
+            $this->set_messageid($message->id, false);
+
+            if (!$this->payment_complete()) {
+                // Do not keep a transfer that did not pay for this order.
+                unset($this->messageid);
+                if ($old) {
+                    $this->messageid = $old;
+                }
+                throw new moodle_exception('orderalreadypaid', 'paygw_transfer');
+            }
+        });
     }
 }
 

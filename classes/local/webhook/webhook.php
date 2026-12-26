@@ -32,6 +32,12 @@ use Throwable;
  */
 class webhook {
     /**
+     * The last response code set.
+     * @var int|null
+     */
+    private static ?int $responsecode = null;
+
+    /**
      * The extracted amount from the message.
      * @var float
      */
@@ -58,31 +64,72 @@ class webhook {
      */
     public const SAVED_TABLE = 'paygw_transfer_saved';
 
-    // phpcs:disable moodle.Files.LineLength.MaxExceeded
-    // phpcs:disable moodle.Files.LineLength.TooLong
     /**
-     * Extract transferred amount regex.
+     * A number that may have thousands separators, such as 100, 100.50 or 1,500.00
      * @var string
      */
-    protected const AMOUNT_REGEX = '/(استلام|إستلام|إيداع|ايداع)\s(?:مبلغ)\s*([\d.]+)|(Received\s*(EGP|LE|L.E)|(EGP|LE|L.E)|Received|receieved)\s*(:|)\s*(\d+(?:\.\d+)?)|(\s+(\d+\.\d+)?)\s*(L.E|LE|EGP|جنيهاً|جنيه|جنيها)/i';
-    /**
-     * Extracting sender regex.
-     * @var string
-     */
-    protected const SENDER_WALLET_REGEX = '/(from|wallet|number|account|من|رقم|حساب|هاتف|محفطة)\s*(002|\+2|2|)\s*(01\d{9})|\((01\d{9})\)/u';
-    /**
-     * Extracting sender regex.
-     * @var string
-     */
-    protected const SENDER_INSTAPAY_REGEX = '/([\p{L}\p{M}\p{N}_\.-]+)@instapay/u';
+    protected const NUMBER = '(\d[\d,٬]*(?:\.\d+)?)';
 
     /**
-     * Extracting the remaining balance regex.
+     * Extract transferred amount regex.
+     * The amount is always the first group.
+     * @var string[]
+     */
+    protected const AMOUNT_REGEX = [
+        '/(?:استلام|إستلام|إيداع|ايداع)\s*:?\s*مبلغ\s*:?\s*' . self::NUMBER . '/u',
+        // The misspelled receieved is what some wallets really send.
+        '/(?:received|receieved)\s*(?:EGP|LE|L\.E\.?)?\s*:?\s*' . self::NUMBER . '/iu',
+        '/\b(?:EGP|LE|L\.E\.?)\s*:?\s*' . self::NUMBER . '/iu',
+        '/(?<![\d.,])(\d[\d,٬]*\.\d+)\s*(?:L\.E|LE|EGP|جنيهاً|جنيها|جنيه)/iu',
+    ];
+
+    /**
+     * Words of a message about received money.
      * @var string
      */
-    protected const BALANCE_REGEX = '/(available|current|remaining|)*\sbalance(:*\s|\s)\d+(?:\.\d+)?|رصيدك (الحالي|الحاى) \d+(?:\.\d+)?|رصيدك (المتبقى|المتبقي) \d+(?:\.\d+)?|الرصيد (المتبقى|المتبقي) \d+(?:\.\d+)?/i';
-    // phpcs:enable moodle.Files.LineLength.MaxExceeded
-    // phpcs:enable moodle.Files.LineLength.TooLong
+    protected const INCOMING_REGEX = '/استلام|إستلام|إيداع|ايداع|received|receieved/iu';
+
+    /**
+     * Words of a message about money that is sent, paid or only requested.
+     * @var string
+     */
+    protected const OUTGOING_REGEX = '/تحويل مبلغ|تم تحويل|سحب مبلغ|تم دفع|\b(?:sent|transferred|withdrawn|paid)\b|your payment/iu';
+
+    /**
+     * A request for money, no money is received yet.
+     * @var string
+     */
+    protected const REQUEST_REGEX = '/collect request/i';
+
+    /**
+     * Extracting sender regex, the sender is always the last group.
+     * @var string[]
+     */
+    protected const SENDER_WALLET_REGEX = [
+        '/(?:from|wallet|number|account|من|رقم|حساب|هاتف|محفظة|محفطة)\s*(?:002|\+2|2|)\s*(01\d{9})/iu',
+        '/\((?:002|\+2|2|)(01\d{9})\)/u',
+    ];
+
+    /**
+     * Extracting sender regex.
+     * @var string
+     */
+    protected const SENDER_INSTAPAY_REGEX = '/([\p{L}\p{M}\p{N}_\.-]+)@instapay/iu';
+
+    /**
+     * The remaining balance regex, with or without a colon before the number.
+     * @var string[]
+     */
+    protected const BALANCE_REGEX = [
+        '/(?:(?:available|current|remaining)\s+)?balance\s*(?:is\s*)?:?\s*(?:EGP|LE|L\.E\.?)?\s*' . self::NUMBER . '/iu',
+        '/(?:رصيدك|الرصيد)\s*(?:الحالي|الحالى|الحاى|المتبقى|المتبقي)?\s*:?\s*' . self::NUMBER . '/u',
+    ];
+
+    /**
+     * The operation number, it is unique for each transfer. InstaPay messages do not have one.
+     * @var string
+     */
+    protected const REFERENCE_REGEX = '/(?:رقم العملية|\bRef(?:erence)?(?:\s+number)?)\s*:?\s*(\d{6,})/iu';
 
     /**
      * Constructor for message object.
@@ -99,43 +146,95 @@ class webhook {
      * @return void
      */
     protected function check_secret() {
-        $secret = get_config('paygw_transfer', 'secret');
-        if (!empty($secret)) {
-            if ((!strstr($this->message, $secret) || !PHPUNIT_TEST)
-                // Todo: only rely on headers in the future.
-                && (utils::get_headers()['Authorization'] ?? '') !== $secret
-                && optional_param('secret', '', PARAM_TEXT) !== $secret
-            ) {
-                throw new secret_key_exception($this->message);
-            }
+        $secret = (string)get_config('paygw_transfer', 'secret');
+        if ($secret === '') {
+            return;
         }
 
-        if (!empty($secret)) {
-            $this->message = str_replace($secret, '', $this->message);
+        $params = new params();
+        $header = (string)(utils::get_headers()['Authorization'] ?? '');
+        $valid = hash_equals($secret, $header)
+            || hash_equals($secret, (string)$params->get_secret())
+            // Todo: only rely on headers in the future.
+            || (PHPUNIT_TEST && str_contains($this->message, $secret));
+
+        if (!$valid) {
+            throw new secret_key_exception($this->message);
         }
+
+        $this->message = str_replace($secret, '', $this->message);
     }
     /**
      * Extract the transferred amount.
      * @return void
      */
     protected function extract_amount() {
-        // Extract the amount.
-        preg_match(static::AMOUNT_REGEX, $this->message, $matchesamount);
-        foreach ($matchesamount as $k => $amount) {
-            if ($k == 0) {
-                continue;
-            }
+        if ($this->is_incoming()) {
+            foreach (static::AMOUNT_REGEX as $pattern) {
+                if (!preg_match($pattern, $this->message, $matches)) {
+                    continue;
+                }
 
-            $amount = clean_param($amount, PARAM_FLOAT);
-            if (!empty($amount)) {
-                $this->amount = $amount;
-                break;
+                $amount = (float)str_replace([',', '٬'], '', $matches[1]);
+                if ($amount > 0) {
+                    $this->amount = $amount;
+                    break;
+                }
             }
         }
 
         if (PHPUNIT_TEST && empty($this->amount)) {
-            throw new coding_exception("Cannot extract the amount sent from the message.");
+            throw new coding_exception("Cannot extract the amount sent from the message.", $this->message);
         }
+    }
+
+    /**
+     * Check that the message may be about received money.
+     * A message with unknown wording is accepted, only the known wording of other messages is refused.
+     * @return bool
+     */
+    protected function is_incoming(): bool {
+        if (preg_match(static::REQUEST_REGEX, $this->message)) {
+            return false;
+        }
+
+        return preg_match(static::INCOMING_REGEX, $this->message) || !preg_match(static::OUTGOING_REGEX, $this->message);
+    }
+
+    /**
+     * Extract the sender if this is an InstaPay message.
+     * @return bool
+     */
+    protected function extract_instapay_sender(): bool {
+        if (!preg_match(static::SENDER_INSTAPAY_REGEX, $this->message, $matches)) {
+            return false;
+        }
+
+        // The same cleaning as the address written by the user, to be able to match both.
+        $sender = utils::clean_instapay_account($matches[1]);
+        if ($sender === '') {
+            return false;
+        }
+
+        $this->gateway = utils::GATEWAY_INSTAPAY;
+        $this->sender = $sender;
+        return true;
+    }
+
+    /**
+     * Extract the sender if this is a mobile wallet message.
+     * @return bool
+     */
+    protected function extract_wallet_sender(): bool {
+        foreach (static::SENDER_WALLET_REGEX as $pattern) {
+            if (preg_match($pattern, $this->message, $matches)) {
+                $this->gateway = utils::GATEWAY_WALLET;
+                $this->sender = $matches[1];
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -144,35 +243,24 @@ class webhook {
      */
     protected function extract_sender() {
         // Extract the sender number from the message using regex.
-        if (!$instapay = preg_match(static::SENDER_INSTAPAY_REGEX, $this->message, $matchessender)) {
-            preg_match(static::SENDER_WALLET_REGEX, $this->message, $matchessender);
+        if (!$this->extract_instapay_sender()) {
+            $this->extract_wallet_sender();
         }
 
-        $this->gateway = $instapay ? utils::GATEWAY_INSTAPAY : utils::GATEWAY_WALLET;
-
-        foreach ($matchessender as $k => $sender) {
-            if ($k < 1) {
-                continue;
-            }
-
-            if (preg_match('/^[from|wallet|number|account|من|رقم|حساب|هاتف|محفطة]$/', $sender)) {
-                continue;
-            }
-
-            $sender = clean_param($sender, PARAM_TEXT);
-            $sender = ($this->gateway === utils::GATEWAY_WALLET)
-                    ? utils::clean_wallet_number($sender)
-                    : utils::clean_instapay_account($sender);
-
-            if (!empty($sender)) {
-                $this->sender = $sender;
-                break;
-            }
-        }
+        $this->gateway ??= utils::GATEWAY_WALLET;
 
         if (PHPUNIT_TEST && empty($this->sender)) {
             throw new coding_exception("Cannot extract the sender from the message", $this->message);
         }
+    }
+
+    /**
+     * Get the operation number of a transfer from its message.
+     * @param string $message
+     * @return string empty if there is none.
+     */
+    public static function extract_reference(string $message): string {
+        return preg_match(static::REFERENCE_REGEX, $message, $matches) ? $matches[1] : '';
     }
 
     /**
@@ -181,7 +269,7 @@ class webhook {
      */
     protected function clear_balance() {
         // Remove the balance.
-        $this->message = trim(preg_replace(static::BALANCE_REGEX, ' ', $this->message));
+        $this->message = trim(preg_replace(static::BALANCE_REGEX, ' ', $this->message) ?? $this->message);
     }
 
     /**
@@ -232,14 +320,13 @@ class webhook {
             $saved = reset($saved);
             // Automatically deliver the order.
             // This is a bit tricky as the user could have two or more orders.
-            // for now just deliver if the amount equals the exact amount of the order.
+            // for now just deliver the latest order with the exact amount of the message.
             $orders = order::get_orders_by_user($saved->userid, true, $message->get_amount());
             $msgamount = $message->get_amount();
             foreach ($orders as $order) {
                 $cost = $order->get_cost();
                 if ($cost >= (floor($msgamount) - 0.01) && $cost <= (ceil($msgamount) + 0.01)) {
-                    $order->set_messageid($message->id);
-                    $order->payment_complete();
+                    $order->pay_with_message($message->id);
                     return true;
                 }
             }
@@ -248,7 +335,7 @@ class webhook {
     }
 
     /**
-     * Process the message.
+     * Process the message but not saving it.
      * @return void
      */
     protected function process(): void {
@@ -259,16 +346,40 @@ class webhook {
     }
 
     /**
+     * Set the HTTP response code.
+     * Unit tests print output before, so the code cannot be sent there and it is only remembered.
+     * @param int $code
+     * @return void
+     */
+    public static function set_response_code(int $code): void {
+        self::$responsecode = $code;
+        if (!headers_sent()) {
+            http_response_code($code);
+        }
+    }
+
+    /**
+     * Get the last response code set, null if none.
+     * @return int|null
+     */
+    public static function get_response_code(): ?int {
+        return self::$responsecode;
+    }
+
+    /**
      * Handle any exception in the webhook.
      * @param Throwable $e
      * @return never|void
      */
     public static function handle_error(Throwable $e) {
+        global $CFG;
         // To let phpunit test know that there is error thrown here.
         $error = $e->getMessage();
-        $error .= "\n" . $e->getTraceAsString();
+        if (!empty($CFG->debugdeveloper)) {
+            $error .= "\n" . $e->getTraceAsString();
+        }
+        self::set_response_code(400);
         echo ' ERROR: (' . userdate(time()) . "):\n$error"; // Log the error before throw the error.
-        http_response_code(400);
         PHPUNIT_TEST || die;
     }
 }

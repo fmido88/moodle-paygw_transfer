@@ -17,6 +17,9 @@
 namespace paygw_transfer\local\messages;
 
 use core\exception\coding_exception;
+use core\exception\moodle_exception;
+use core\lock\lock_config;
+use paygw_transfer\local\sync\sync;
 use paygw_transfer\local\utils\utils;
 use paygw_transfer\local\webhook\webhook;
 use stdClass;
@@ -34,6 +37,7 @@ use stdClass;
  * @property int    $timemodified
  * @property int    $receiverid
  * @property int    $chargerid
+ * @property ?string $origin the identifier of this message in the other site that used it.
  * @package    paygw_transfer
  * @copyright  2026 Mohammad Farouk <phun.for.physics@gmail.com>
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
@@ -116,7 +120,10 @@ class message {
      * @return void
      */
     public function set_done(bool $done = true) {
-        $this->record->done = $done;
+        $this->record->done = (int)$done;
+        if (!$done) {
+            $this->record->origin = null;
+        }
     }
 
     /**
@@ -132,6 +139,20 @@ class message {
         if (!empty($subject)) {
             $this->subject = $subject;
         }
+        $this->set_done();
+        $this->update();
+        sync::queue($this);
+    }
+
+    /**
+     * Mark this message as used by another site, the other sites are not told again.
+     * @param  string $subject
+     * @param  string $origin the identifier of the message in that site.
+     * @return void
+     */
+    public function used_in_other_site(string $subject, string $origin = ''): void {
+        $this->subject = sync::cut_subject($subject);
+        $this->origin  = $origin === '' ? null : $origin;
         $this->set_done();
         $this->update();
     }
@@ -174,6 +195,7 @@ class message {
 
     /**
      * Create and save new message to the database.
+     * The forwarder may send the same message again, a transfer that is already saved is returned and not saved twice.
      * @param  webhook $message
      * @return message
      */
@@ -186,9 +208,62 @@ class message {
         $record->timecreated = $record->timemodified = time();
         $record->subject     = '';
         $record->done        = 0;
-        $id                  = $DB->insert_record(self::TABLE, $record);
 
-        return new static($id);
+        $reference = webhook::extract_reference($record->message);
+        if ($reference === '') {
+            return new static($DB->insert_record(self::TABLE, $record));
+        }
+
+        return self::with_lock("reference_$reference", function() use ($DB, $record, $reference) {
+            $same = $DB->get_records(self::TABLE, ['sender' => $record->sender, 'amount' => $record->amount], 'id', 'id, message');
+            foreach ($same as $old) {
+                if (webhook::extract_reference($old->message) === $reference) {
+                    return new static($old->id);
+                }
+            }
+
+            return new static($DB->insert_record(self::TABLE, $record));
+        });
+    }
+
+    /**
+     * Use a transfer to pay for something. A transfer is used once, even if two requests use it at the same time.
+     * It is up to the callback to mark the message as completed.
+     * @param  int      $id
+     * @param  callable $callback receives the message, only if it is not used before.
+     * @throws moodle_exception if the message is used before.
+     * @return mixed the returned value of the callback.
+     */
+    public static function use_once(int $id, callable $callback): mixed {
+        return self::with_lock("message_$id", function() use ($id, $callback) {
+            $message = new static($id);
+
+            if ($message->is_done()) {
+                throw new moodle_exception('usedbefore', 'paygw_transfer');
+            }
+
+            return $callback($message);
+        });
+    }
+
+    /**
+     * Run a function while no other request runs one with the same key.
+     * @param  string   $key
+     * @param  callable $callback
+     * @return mixed
+     */
+    private static function with_lock(string $key, callable $callback): mixed {
+        $lock = lock_config::get_lock_factory('paygw_transfer')->get_lock($key, 30);
+
+        if (!$lock) {
+            throw new moodle_exception('locktimeout');
+        }
+
+        try {
+            return $callback();
+        } finally {
+            $lock->release();
+        }
     }
 
     /**

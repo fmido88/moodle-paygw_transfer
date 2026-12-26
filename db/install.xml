@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" ?>
-<XMLDB PATH="payment/gateway/transfer/db" VERSION="20260324" COMMENT="XMLDB file for Moodle payment/gateway/transfer"
+<XMLDB PATH="payment/gateway/transfer/db" VERSION="20261226" COMMENT="XMLDB file for Moodle payment/gateway/transfer"
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
     xsi:noNamespaceSchemaLocation="../../../../lib/xmldb/xmldb.xsd"
 >
@@ -14,12 +14,16 @@
         <FIELD NAME="chargerid" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false"/>
         <FIELD NAME="receiverid" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false"/>
         <FIELD NAME="done" TYPE="int" LENGTH="1" NOTNULL="false" SEQUENCE="false"/>
+        <FIELD NAME="origin" TYPE="char" LENGTH="40" NOTNULL="false" SEQUENCE="false" COMMENT="The identifier of the message in the other site that used it"/>
         <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
         <FIELD NAME="timemodified" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false"/>
       </FIELDS>
       <KEYS>
         <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
       </KEYS>
+      <INDEXES>
+        <INDEX NAME="origin" UNIQUE="false" FIELDS="origin"/>
+      </INDEXES>
     </TABLE>
     <TABLE NAME="paygw_transfer_orders" COMMENT="Orders made by transfer payment gateway">
       <FIELDS>

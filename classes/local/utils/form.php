@@ -99,7 +99,7 @@ class form {
     }
 
     public static function process_charges_form(\enrol_wallet\form\charger_form $form, url $baseurl) {
-        global $USER, $SITE;
+        global $USER;
 
         $confirm = optional_param('confirm', false, PARAM_BOOL);
         $submit = optional_param('submit', false, PARAM_BOOL);
@@ -143,17 +143,6 @@ class form {
                 foreach ($dones as $id) {
                     $message = new message($id);
                     $message->completed(0, 0, $subject);
-
-                    $options = ['context' => \context_course::instance($SITE->id)];
-                    $sitename = format_string($SITE->fullname, true, $options);
-                    $params = [
-                        'sender'   => $message->sender,
-                        'amount'   => $message->get_amount(),
-                        'timefrom' => $message->timecreated - 12 * HOURSECS,
-                        'timeto'   => $message->timecreated + 12 * HOURSECS,
-                        'subject'  => "$message->subject in $sitename",
-                    ];
-                    paygw_transfer_other_mark_done($params);
                 }
             }
 

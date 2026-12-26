@@ -26,7 +26,6 @@ namespace paygw_transfer\form;
 
 use core\exception\coding_exception;
 use core\exception\moodle_exception;
-use core\lock\lock_config;
 use core\url;
 use paygw_transfer\local\messages\message;
 use paygw_transfer\local\order\order;
@@ -173,18 +172,23 @@ class credit extends \moodleform {
         global $DB;
         $errors = parent::validation($data, $files);
 
-        $gateway = $data['gateway'];
+        // The submitted value is a string.
+        $gateway = (int)($data['gateway'] ?? 0);
         if ($gateway === utils::GATEWAY_WALLET) {
             if (empty($data['sender'])) {
                 $errors['sender'] = get_string('sender_required', 'paygw_transfer');
             } else if (!utils::validate_wallet_number($data['sender'])) {
                 $errors['sender'] = get_string('sender_invalid', 'paygw_transfer');
             }
-        } else if ($gateway === utils::GATEWAY_INSTAPAY && empty($data['address'])) {
-            $errors['address'] = get_string('address_required', 'paygw_transfer');
+        } else if ($gateway === utils::GATEWAY_INSTAPAY) {
+            if (static::get_clean_sender($data) === '') {
+                $errors['address'] = get_string('address_required', 'paygw_transfer');
+            }
+        } else {
+            $errors['gateway'] = get_string('required');
         }
 
-        if (!empty($data['amount']) && $data['amount'] <= 0) {
+        if ((float)($data['amount'] ?? 0) <= 0) {
             $errors['amount'] = get_string('amount_invalid', 'paygw_transfer');
         }
 
@@ -200,8 +204,14 @@ class credit extends \moodleform {
             return $errors;
         }
 
+        if ($this->get_order()?->is_success()) {
+            return ['submit' => get_string('orderalreadypaid', 'paygw_transfer')];
+        }
+
         $valid = static::validate_data($data);
         if ($valid !== true) {
+            // Wrong data, the user has to wait before the next try to prevent guessing.
+            static::add_try();
             $errors['sender'] =
             $errors['address'] =
             $errors['amount'] =
@@ -218,14 +228,13 @@ class credit extends \moodleform {
     public function validate_data(array|stdClass $data): true|string {
         $records = static::get_message_records($data);
         if (empty($records)) {
+            if (static::get_message_records($data, false)) {
+                return get_string('usedbefore', 'paygw_transfer');
+            }
             return get_string('nomatchdata', 'paygw_transfer'); // No match.
         } else if (\count($records) > 1) {
             return get_string('multiplemsgs', 'paygw_transfer'); // Multiple transactions with the same data.
         } else {
-            $record = array_pop($records);
-            if (!empty($record->done)) {
-                return get_string('usedbefore', 'paygw_transfer');
-            }
             if ($order = $this->get_order()) {
                 $cost = $order->get_cost();
                 if ($data['amount'] < $cost - 1) {
@@ -240,19 +249,31 @@ class credit extends \moodleform {
     /**
      * Get the messages records that matches the submitted data.
      * @param array|stdClass $data
+     * @param bool $undoneonly only the transfers that are not used yet.
      * @return array
      */
-    public static function get_message_records(array|stdClass $data) {
+    public static function get_message_records(array|stdClass $data, bool $undoneonly = true) {
         $data = (object)$data;
-        $sender = $data->sender ?? $data->address ?? '';
-        if (!empty($sender)) {
-            if (($data->gateway ?? 1) == utils::GATEWAY_WALLET) {
-                $sender = utils::clean_wallet_number($sender);
-            } else {
-                $sender = utils::clean_instapay_account($sender);
-            }
+        $sender = static::get_clean_sender($data);
+        if ($sender === '') {
+            // Never search without a sender, this may find the transfer of another user.
+            return [];
         }
-        return message::get_message_records($data->amount, $sender, $data->day);
+        return message::get_message_records($data->amount, $sender, $data->day, $undoneonly);
+    }
+
+    /**
+     * Get the sender of the selected gateway in the same form as in the stored messages.
+     * @param array|stdClass $data
+     * @return string empty if missing or not valid.
+     */
+    protected static function get_clean_sender(array|stdClass $data): string {
+        $data = (object)$data;
+        if ((int)($data->gateway ?? 0) === utils::GATEWAY_WALLET) {
+            return utils::clean_wallet_number((string)($data->sender ?? ''));
+        }
+
+        return utils::clean_instapay_account(trim((string)($data->address ?? '')));
     }
 
     /**
@@ -300,7 +321,7 @@ class credit extends \moodleform {
      * @return void
      */
     public function process() {
-        global $USER, $SITE;
+        global $USER;
         if (!$data = $this->get_data()) {
             return;
         }
@@ -313,42 +334,21 @@ class credit extends \moodleform {
 
         // A transfer pays once, even if it is submitted from two devices at the same time.
         $messageid = array_pop($records)->id;
-        $lock = lock_config::get_lock_factory('paygw_transfer')->get_lock("message_$messageid", 30);
-
-        if (!$lock) {
-            throw new moodle_exception('locktimeout');
-        }
-
-        try {
-            $message = new message($messageid);
-
-            if ($message->is_done()) {
-                throw new moodle_exception('usedbefore', 'paygw_transfer');
-            }
-
-            [$msg, $redirect] = $this->use_message($message, $data);
+        [$msg, $redirect] = message::use_once($messageid, function(message $message) use ($data, $USER) {
+            $result = $this->use_message($message, $data);
             $message->completed(subject: "Added by " . fullname($USER));
-        } finally {
-            $lock->release();
-        }
+            return $result;
+        });
 
-        $params = [
-                    'sender'   => $data->sender ?? $data->address,
-                    'amount'   => $data->amount,
-                    'timefrom' => $data->day,
-                    'timeto'   => $data->day + DAYSECS - 1,
-                    'subject'  => "$message->subject in $SITE->fullname",
-                ];
-        paygw_transfer_other_mark_done($params);
-
-        static::save_sender($data->sender ?? $data->address);
+        $message = new message($messageid);
+        static::save_sender($message->sender);
         if (!PHPUNIT_TEST) {
             redirect($redirect, $msg, null, 'success');
         }
     }
 
     /**
-     * Pay the order or top up the wallet with a transfer. Must be called from process() only, which holds the lock.
+     * Pay the order or top up the wallet with a transfer. Must be called from process() only, inside message::use_once().
      * @param message $message
      * @param stdClass $data the submitted data.
      * @return array the text to display and where to go next.
@@ -361,7 +361,10 @@ class credit extends \moodleform {
             case self::PAYMENT:
                 $order = new order($data->orderid);
                 $order->set_messageid($message->id, false);
-                $order->payment_complete();
+                if (!$order->payment_complete()) {
+                    // The transfer stays unused.
+                    throw new moodle_exception('orderalreadypaid', 'paygw_transfer');
+                }
                 $msg = get_string('payment_successful', 'paygw_transfer');
                 $redirect = $order->get_redirect_url();
                 break;
@@ -403,7 +406,7 @@ class credit extends \moodleform {
         }
 
         // Check if this sender is used by another user.
-        $select = "sender = :sender AND receiverid IS NOT NULL AND receiverid != '' AND receiverid != :userid";
+        $select = "sender = :sender AND receiverid > 0 AND receiverid <> :userid";
         $params = ['sender' => $sender, 'userid' => $userid];
         $notvalid1 = $DB->record_exists_select(webhook::MESSAGES_TABLE, $select, $params);
 

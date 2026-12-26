@@ -87,7 +87,10 @@ class credit_test extends advanced_testcase {
     }
 
     public function test_process_wallet_topup() {
-        $this->resetAfterTest(false); // Allow DB changes to persist for assert
+        if (!class_exists(\enrol_wallet\local\wallet\balance_op::class)) {
+            $this->markTestSkipped('Needs enrol_wallet.');
+        }
+
         $time = time();
         $msgid = $this->generator->create_message(200.0, '01012345678', $time);
         $data = [

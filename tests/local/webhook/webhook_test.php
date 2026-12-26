@@ -49,9 +49,9 @@ class webhook_test extends advanced_testcase {
 
     public function test_lot_random_messages() {
         global $DB;
-        testing::generate_random_instapay_messages(500, true);
-        testing::generate_random_vodafone_cash_messages(500, true);
-        $this->assertEquals(1000, $DB->count_records(message::TABLE));
+        testing::generate_random_instapay_messages(1000, true);
+        testing::generate_random_vodafone_cash_messages(1000, true);
+        $this->assertEquals(2000, $DB->count_records(message::TABLE));
         // No error thrown. that's good.
     }
     public function test_webhook_instapay_parse() {
@@ -259,24 +259,31 @@ class webhook_test extends advanced_testcase {
     }
 
     /**
-     * Test webhook parsing failures.
+     * Messages without an amount.
+     * @return array
      */
-    public function test_webhook_parsing_failures() {
+    public static function parsing_failure_provider(): array {
+        return [
+            'no amount' => ['Some random message without amount'],
+            'Arabic without amount' => ['استلام من دون مبلغ'],
+            'empty amount field' => ['Empty amount field'],
+        ];
+    }
+
+    /**
+     * Test webhook parsing failures.
+     *
+     * @dataProvider parsing_failure_provider
+     * @param string $text
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('parsing_failure_provider')]
+    public function test_webhook_parsing_failures(string $text): void {
         $secret = 'fail';
         set_config('secret', $secret, 'paygw_transfer');
 
-        // Messages without amounts should fail gracefully.
-        $messages = [
-            $secret . ' Some random message without amount',
-            $secret . ' استلام من دون مبلغ',
-            $secret . ' Empty amount field',
-        ];
-
-        foreach ($messages as $message) {
-            $this->expectException(coding_exception::class);
-            $webhook = new webhook($message);
-            $this->assertNull($webhook->get_amount(), "Should not parse amount from: $message");
-        }
+        $this->expectException(coding_exception::class);
+        $this->expectExceptionMessage('Cannot extract the amount');
+        new webhook($secret . ' ' . $text);
     }
 
     /**
@@ -300,23 +307,31 @@ class webhook_test extends advanced_testcase {
     /**
      * Test concurrent webhook processing.
      */
-    public function test_concurrent_webhook_processing() {
+    public function test_concurrent_webhook_processing(): void {
+        global $DB;
         $secret = 'concurrent';
         set_config('secret', $secret, 'paygw_transfer');
 
-        // Simulate multiple webhooks with same data (should create separate messages).
-        $message1 = testing::mock_vodafone_cash_message(100.00, '01011111111', 'User1', secret: $secret);
-        $message2 = testing::mock_vodafone_cash_message(100.00, '01011111111', 'User1', secret: $secret);
+        $save = fn(string $reference): message => (new webhook(testing::mock_vodafone_cash_message(
+            100.00,
+            '01011111111',
+            'User1',
+            reference: $reference,
+            secret: $secret
+        )))->save();
 
-        $webhook1 = new webhook($message1);
-        $webhook2 = new webhook($message2);
+        // The same transfer forwarded twice is saved once.
+        $msg1 = $save('111111111111');
+        $msg2 = $save('111111111111');
+        $this->assertEquals($msg1->id, $msg2->id);
+        $this->assertSame(1, $DB->count_records(message::TABLE));
 
-        $msg1 = $webhook1->save();
-        $msg2 = $webhook2->save();
-
-        $this->assertNotEquals($msg1->id, $msg2->id);
-        $this->assertEquals($msg1->get_amount(), $msg2->get_amount());
-        $this->assertEquals($msg1->sender, $msg2->sender);
+        // Another reference number is another transfer.
+        $msg3 = $save('222222222222');
+        $this->assertNotEquals($msg1->id, $msg3->id);
+        $this->assertEquals($msg1->get_amount(), $msg3->get_amount());
+        $this->assertEquals($msg1->sender, $msg3->sender);
+        $this->assertSame(2, $DB->count_records(message::TABLE));
     }
 
     public function test_webhook_page() {
@@ -333,7 +348,7 @@ class webhook_test extends advanced_testcase {
         // Test vodafone cash messages Arabic template.
         $phone = testing::get_random_phone_number();
         $msg = testing::mock_vodafone_cash_message(100, $phone, temp: 'ar');
-                $response = testing::mock_receiving_message($msg);
+        $response = testing::mock_receiving_message($msg);
 
         $this->assertEquals(200, $response['info']['http_code']);
         $messages = message::get_messages(100, $phone);
@@ -342,7 +357,7 @@ class webhook_test extends advanced_testcase {
         // Test vodafone cash messages English template.
         $phone = testing::get_random_phone_number();
         $msg = testing::mock_vodafone_cash_message(520, $phone, temp: 'ar');
-                $response = testing::mock_receiving_message($msg);
+        $response = testing::mock_receiving_message($msg);
 
         $this->assertEquals(200, $response['info']['http_code']);
         $this->assertEmpty($response['error']);

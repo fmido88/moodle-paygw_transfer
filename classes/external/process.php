@@ -18,10 +18,10 @@ namespace paygw_transfer\external;
 
 use core\context\system;
 use core\url;
+use core_external\external_api;
 use core_external\external_function_parameters;
 use core_external\external_single_structure;
 use core_external\external_value;
-use mod_assign\external\external_api;
 use paygw_transfer\local\order\order;
 
 /**
@@ -71,7 +71,7 @@ class process extends external_api {
         } catch (\Throwable $e) {
             return [
                 'success' => false,
-                'reason' => $e->getMessage() . " " . $e->getTraceAsString(),
+                'reason' => $e->getMessage(),
             ];
         }
 

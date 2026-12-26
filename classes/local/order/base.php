@@ -468,8 +468,9 @@ abstract class base {
      * An order is delivered once, even if two requests complete it at the same time.
      * @param bool $checkrecord
      * @param bool $checksuccess Check if the order is already marked as success.
+     * @return bool false if the order was already paid and nothing is done.
      */
-    public function payment_complete(bool $checkrecord = false, bool $checksuccess = true): void {
+    public function payment_complete(bool $checkrecord = false, bool $checksuccess = true): bool {
         global $DB;
 
         $lock = lock_config::get_lock_factory('paygw_transfer')->get_lock($this->get_orders_table_name() . '_' . $this->id, 30);
@@ -487,7 +488,7 @@ abstract class base {
                 $this->paymentid = (int)$record->paymentid;
             }
 
-            $this->save_and_deliver($checkrecord, $checksuccess);
+            return $this->save_and_deliver($checkrecord, $checksuccess);
         } finally {
             $lock->release();
         }
@@ -497,15 +498,16 @@ abstract class base {
      * Save the payment and deliver the order. Must be called from payment_complete() only, which holds the lock.
      * @param bool $checkrecord
      * @param bool $checksuccess Check if the order is already marked as success.
+     * @return bool false if the order was already paid.
      */
-    private function save_and_deliver(bool $checkrecord, bool $checksuccess): void {
+    private function save_and_deliver(bool $checkrecord, bool $checksuccess): bool {
         if ($checkrecord) {
             // Update any change in the status.
             $this->load_record_data(true);
         }
 
         if ($checksuccess && $this->is_success()) {
-            return;
+            return false;
         }
 
         $needupdate = false;
@@ -541,6 +543,8 @@ abstract class base {
             $paymentid,
             $this->userid
         );
+
+        return true;
     }
 
     /**
@@ -696,6 +700,9 @@ abstract class base {
             return new static(reset($records)->id);
         }
 
+        // Do not save an order of an item that does not exist.
+        helper::get_payable($component, $paymentarea, $itemid);
+
         // Create a new one.
         $data = [
             'itemid'      => $itemid,
@@ -758,7 +765,7 @@ abstract class base {
         if ($changableonly) {
             $changable = static::get_changeable_statuses();
             [$in, $inparams] = $DB->get_in_or_equal($changable, SQL_PARAMS_NAMED);
-            $select = "status $in";
+            $select .= " AND status $in";
             $params += $inparams;
         }
 

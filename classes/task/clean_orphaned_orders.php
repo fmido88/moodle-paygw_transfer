@@ -18,7 +18,6 @@ namespace paygw_transfer\task;
 use core\output\progress_trace\text_progress_trace;
 use core\task\scheduled_task;
 use dml_missing_record_exception;
-use enrol_wallet\local\utils\timedate;
 use paygw_transfer\local\order\order;
 /**
  * Class clean_orphaned_orders
@@ -35,16 +34,8 @@ class clean_orphaned_orders extends scheduled_task {
         global $DB;
         $trace = new text_progress_trace();
         $table = order::get_orders_table_name();
-        $sql = "SELECT ord.id
-                FROM {$table} ord
-            LEFT JOIN {payment} p ON ord.paymentid = p.id
-                WHERE (ord.paymentid IS NULL OR ord.paymentid = :empt)
-                  AND ord.timemodified < :time1";
-        $params = [
-            'empt'  => '',
-            'time1' => timedate::time(),
-        ];
-        $orders = $DB->get_records_sql($sql, $params);
+        // Orders that are not paid.
+        $orders = $DB->get_records_select($table, 'paymentid IS NULL OR paymentid = 0', null, 'id', 'id');
         // Check if the item is deleted.
         $tobedeleted = [];
         foreach ($orders as $order) {

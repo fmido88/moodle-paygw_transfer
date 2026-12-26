@@ -20,6 +20,7 @@ use advanced_testcase;
 use paygw_transfer\local\order\order;
 use paygw_transfer\local\messages\message;
 use paygw_transfer\local\webhook\webhook;
+use paygw_transfer\local\webhook\params;
 use paygw_transfer\local\webhook\testing;
 use paygw_transfer\form\credit;
 use core_payment\helper;
@@ -283,47 +284,123 @@ class integration_test extends advanced_testcase {
     }
 
     /**
-     * Test webhook security with different secret locations.
+     * Clean the faked request data.
      */
-    public function test_webhook_secret_validation_methods() {
-        set_config('secret', 'headersecret', 'paygw_transfer');
-
-        // Test secret in header.
-        $message1 = testing::mock_vodafone_cash_message(50, '01012345678');
-        $_SERVER['HTTP_AUTHORIZATION'] = 'headersecret';
-        $webhook = new webhook($message1);
-        // Should not throw exception.
-
-        // Test secret in query param.
+    public function tearDown(): void {
         unset($_SERVER['HTTP_AUTHORIZATION']);
-        $_GET['secret'] = 'headersecret';
-        $webhook = new webhook($message1);
-        // Should not throw exception.
+        $_POST = [];
+        $_GET = [];
+        params::reset_php_input();
+        parent::tearDown();
+    }
 
-        // Test secret in message content.
-        unset($_GET['secret']);
-        $message = 'headersecret' . $message1;
+    /**
+     * Set the secret key and get a message without it.
+     * @return string
+     */
+    private function message_without_secret(): string {
+        set_config('secret', 'headersecret', 'paygw_transfer');
+        $_POST = [];
+        $_GET = [];
+        return testing::mock_vodafone_cash_message(50, '01012345678');
+    }
+
+    /**
+     * The secret key is accepted in the Authorization header.
+     */
+    public function test_webhook_secret_in_header(): void {
+        $message = $this->message_without_secret();
+        $_SERVER['HTTP_AUTHORIZATION'] = 'headersecret';
+
         $webhook = new webhook($message);
-        // Should not throw exception.
 
-        // Test invalid secret.
-        $message = 'wrongsecret' . $message1;
+        $this->assertEquals(50.0, $webhook->get_amount());
+    }
+
+    /**
+     * The secret key is accepted as a POST field.
+     */
+    public function test_webhook_secret_in_post(): void {
+        $message = $this->message_without_secret();
+        $_POST['secret'] = 'headersecret';
+
+        $webhook = new webhook($message);
+
+        $this->assertEquals(50.0, $webhook->get_amount());
+    }
+
+    /**
+     * The secret key is accepted in a JSON body.
+     */
+    public function test_webhook_secret_in_json_body(): void {
+        $message = $this->message_without_secret();
+        params::set_php_input(json_encode(['secret' => 'headersecret']));
+
+        $webhook = new webhook($message);
+
+        $this->assertEquals(50.0, $webhook->get_amount());
+    }
+
+    /**
+     * The secret key is refused in the url.
+     */
+    public function test_webhook_secret_in_get_refused(): void {
+        $message = $this->message_without_secret();
+        $_GET['secret'] = 'headersecret';
+
         $this->expectException(\paygw_transfer\exceptions\secret_key_exception::class);
         new webhook($message);
     }
 
     /**
-     * Test rate limiting for credit attempts.
+     * The secret key inside the message is accepted in tests only, and removed.
      */
-    public function test_credit_rate_limiting() {
-        $this->setAdminUser();
+    public function test_webhook_secret_in_message(): void {
+        $message = $this->message_without_secret();
 
-        set_config('enablecredit', 1, 'paygw_transfer');
-        set_config('limitbetween', 3600, 'paygw_transfer'); // 1 hour
+        $webhook = new webhook('headersecret' . $message);
 
-        // First credit attempt should work.
-        // (Implementation would need to track attempts - this is a placeholder for the logic)
-        $this->assertTrue(true); // Placeholder
+        $this->assertEquals(50.0, $webhook->get_amount());
+        $this->assertStringNotContainsString('headersecret', $webhook->get_message());
+    }
+
+    /**
+     * A wrong secret key is refused.
+     */
+    public function test_webhook_wrong_secret_refused(): void {
+        $message = $this->message_without_secret();
+        $_SERVER['HTTP_AUTHORIZATION'] = 'wrongsecret';
+        $_POST['secret'] = 'wrongsecret';
+
+        $this->expectException(\paygw_transfer\exceptions\secret_key_exception::class);
+        new webhook('wrongsecret' . $message);
+    }
+
+    /**
+     * A wrong try blocks the user until the limit passes.
+     */
+    public function test_credit_rate_limiting(): void {
+        global $DB, $USER;
+        set_config('limitbetween', HOURSECS, 'paygw_transfer');
+        $this->assertFalse(credit::is_blocked_try());
+
+        credit::add_try();
+        credit::add_try();
+        $this->assertIsString(credit::is_blocked_try());
+        $this->assertSame(1, $DB->count_records('paygw_transfer_tries', ['userid' => $USER->id]));
+
+        // Another user is not blocked.
+        $admin = $USER;
+        $this->setUser($this->getDataGenerator()->create_user());
+        $this->assertFalse(credit::is_blocked_try());
+        $this->setUser($admin);
+
+        $DB->set_field('paygw_transfer_tries', 'timecreated', time() - HOURSECS - 1, ['userid' => $USER->id]);
+        $this->assertFalse(credit::is_blocked_try());
+
+        credit::add_try();
+        set_config('limitbetween', 0, 'paygw_transfer');
+        $this->assertFalse(credit::is_blocked_try());
     }
 
     /**

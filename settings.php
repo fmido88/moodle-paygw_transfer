@@ -23,6 +23,7 @@
  */
 
 use paygw_transfer\admin\admin_setting_confightmleditorwithimages;
+use paygw_transfer\admin\admin_setting_othersites;
 
 defined('MOODLE_INTERNAL') || die;
 
@@ -38,17 +39,23 @@ if ($ADMIN->fulltree) {
                                                     12 * HOURSECS,
                                                     HOURSECS));
 
-    $settings->add(new admin_setting_configtext('paygw_transfer/othersite',
-                                                get_string('anothersite', 'paygw_transfer'),
-                                                get_string('anothersite_desc', 'paygw_transfer'),
+    $settings->add(new admin_setting_othersites('paygw_transfer/othersites',
+                                                get_string('othersites', 'paygw_transfer'),
+                                                get_string('othersites_desc', 'paygw_transfer'),
                                                 '',
-                                                PARAM_URL));
-    $settings->add(new admin_setting_configtext('paygw_transfer/othertoken',
-                                                get_string('anothersite_token', 'paygw_transfer'),
-                                                get_string('anothersite_toke_desc', 'paygw_transfer'),
-                                                '',
-                                                PARAM_TEXT));
+                                                PARAM_RAW_TRIMMED));
+    if ($failedsync = \paygw_transfer\local\sync\sync::count_failed()) {
+        $settings->add(new admin_setting_description('paygw_transfer/failedsync', '',
+                                                     html_writer::div(get_string('syncfailedcount', 'paygw_transfer', $failedsync),
+                                                                      'alert alert-warning')));
+    }
 
+    if (!get_config('paygw_transfer', 'secret')) {
+        // Without it anyone can send a fake message to the webhook.
+        $settings->add(new admin_setting_description('paygw_transfer/nosecret', '',
+                                                     html_writer::div(get_string('nosecretwarning', 'paygw_transfer'),
+                                                                      'alert alert-danger')));
+    }
     $settings->add(new admin_setting_configtext('paygw_transfer/secret',
                                                 get_string('secretkey', 'paygw_transfer'),
                                                 get_string('secretkey_desc', 'paygw_transfer'), '', PARAM_TEXT));

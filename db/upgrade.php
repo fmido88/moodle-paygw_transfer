@@ -46,6 +46,33 @@ function xmldb_paygw_transfer_upgrade($oldversion = 0) {
         // Transfer savepoint reached.
         upgrade_plugin_savepoint(true, 2026032002, 'paygw', 'transfer');
     }
+
+    if ($oldversion < 2026122601) {
+        // The identifier of the message in the other site that used it.
+        $table = new xmldb_table('paygw_transfer_messages');
+        $field = new xmldb_field('origin', XMLDB_TYPE_CHAR, '40', null, null, null, null, 'done');
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+
+        $index = new xmldb_index('origin', XMLDB_INDEX_NOTUNIQUE, ['origin']);
+        if (!$dbman->index_exists($table, $index)) {
+            $dbman->add_index($table, $index);
+        }
+
+        // One other site is now a list of sites.
+        $site = trim((string)get_config('paygw_transfer', 'othersite'));
+        $token = trim((string)get_config('paygw_transfer', 'othertoken'));
+        if ($site !== '' && $token !== '' && !get_config('paygw_transfer', 'othersites')) {
+            set_config('othersites', "$site $token", 'paygw_transfer');
+        }
+        unset_config('othersite', 'paygw_transfer');
+        unset_config('othertoken', 'paygw_transfer');
+
+        // Transfer savepoint reached.
+        upgrade_plugin_savepoint(true, 2026122601, 'paygw', 'transfer');
+    }
+
     paygw_transfer_migrate();
 
     return true;

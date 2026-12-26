@@ -23,39 +23,6 @@
  */
 
 /**
- * Mark that the message as done in other site.
- * @param array $params
- * @return void
- */
-function paygw_transfer_other_mark_done($params) {
-    global $CFG, $PAGE;
-    $domainname = get_config('paygw_transfer', 'othersite');
-    $token = get_config('paygw_transfer', 'othertoken');
-    if (empty($domainname) || empty($token)) {
-        return;
-    }
-
-    require_once($CFG->libdir.'/filelib.php');
-
-    $functionname = 'paygw_transfer_other_mark_done';
-
-    // REST RETURNED VALUES FORMAT.
-    $restformat = 'json';
-
-    // REST CALL.
-    if (!$PAGE->headerprinted) {
-        header('Content-Type: text/plain');
-    }
-
-    $serverurl = $domainname . '/webservice/rest/server.php'. '?wstoken=' . $token . '&wsfunction='.$functionname;
-    $curl = new curl;
-    // If rest format == 'xml', then we do not add the param for backward compatibility with Moodle < 2.2.
-    $restformat = ($restformat == 'json') ? '&moodlewsrestformat=' . $restformat : '';
-    $resp = $curl->post($serverurl . $restformat, $params);
-    $curl->cleanopt();
-}
-
-/**
  * Serve stored files.
  * @param ?stdClass $course
  * @param ?stdClass $cm

@@ -23,22 +23,19 @@
  */
 
 // phpcs:disable moodle.Files.RequireLogin.Missing
+use paygw_transfer\local\webhook\params;
 use paygw_transfer\local\webhook\webhook;
 
 require_once(__DIR__.'/../../../config.php');
 // Cannot call require_login() here as it is a server callback page.
 
 try {
-    $msg = required_param('message', PARAM_TEXT); // The message forwarded by sms forwarder application.
-} catch (moodle_exception $e) {
-    webhook::handle_error($e);
-}
+    // The message forwarded by sms forwarder application.
+    $params = new params();
+    $webhook = new webhook($params->get_message());
+    $webhook->save();
 
-try {
-    $webhook = new webhook($msg);
-    $message = $webhook->save();
-
-    http_response_code(200);
+    webhook::set_response_code(200);
     PHPUNIT_TEST || die;
 } catch (Throwable $e) {
     webhook::handle_error($e);

@@ -16,6 +16,7 @@
 
 namespace paygw_transfer\local\webhook;
 
+use core\exception\moodle_exception;
 use core\url;
 use core_text;
 use curl;
@@ -39,7 +40,9 @@ class testing {
      */
     protected static function get_generator(): \testing_data_generator {
         global $CFG;
-        require_once("{$CFG->libdir}/phpunit/classes/util.php");
+        if (!class_exists(phpunit_util::class)) {
+            require_once("{$CFG->libdir}/phpunit/classes/util.php");
+        }
         static $generator;
 
         if (!isset($generator)) {
@@ -229,6 +232,7 @@ class testing {
         $templates[] = 'تم استلام مبلغ {amount} جنيه من رقم {sender} المسجل بإسم {name} رصيدك'
         .' الحالي {balance} تاريخ العملية {date} رقم العملية {reference}.
 تابع كل مصروفاتك من تاريخ المعاملات على أبلكيشن أنا فودافون http://vf.eg/vfcash';
+        $templates[] = "تم استلام مبلغ {amount} جنيه من رقم {sender} المسجل بإسم {name} على رقم محفظتك 01000000000. رصيدك الحالي: {balance} جنيه تاريخ العملية: {date} رقم العملية: {reference} تابع كل مصروفاتك من تاريخ المعاملات على أبلكيشن أنا فودافون http://vf.eg/vfcash";
 
         $templates[] = 'Mar 10, 2026 10:39:12 AM: Received EGP{amount} from {sender} '
             .'to Mobile Account Number 7215. Ref: {reference} Available Balance: {balance}';
@@ -248,9 +252,9 @@ class testing {
         if (\in_array($temp, $templates)) {
             return $template;
         } else if (\in_array($temp, ['ar', 'arabic'])) {
-            return $templates[0];
-        } else {
             return $templates[1];
+        } else {
+            return $templates[2];
         }
     }
 
@@ -262,19 +266,30 @@ class testing {
      *
      * @return array{info: array, response: string, error: string}
      */
-    public static function mock_receiving_message(string $message, array $payload = [], array $headers = []) {
+    public static function mock_receiving_message(string $message, array $payload = [], array $headers = [], bool $postparam = false) {
         global $CFG;
         if (PHPUNIT_TEST) {
-            $tobecleanedpost = ['message'];
-            $_POST['message'] = $message;
-            foreach($payload as $key => $param) {
-                if ($key === 'message') {
-                    continue;
-                }
-                $_POST[$key] = $param;
-                $tobecleanedpost[] = $key;
-            }
             $tobecleanedheaders = [];
+            $tobecleanedpost = [];
+    
+            if ($postparam) {
+                $tobecleanedpost = ['message'];
+                $_POST['message'] = $message;
+                foreach($payload as $key => $param) {
+                    if ($key === 'message') {
+                        continue;
+                    }
+                    $_POST[$key] = $param;
+                    $tobecleanedpost[] = $key;
+                }
+            } else {
+                $inputdata = ['message' => $message];
+                foreach ($payload as $key => $value) {
+                    $inputdata[$key] = $value;
+                }
+                params::set_php_input(json_encode($inputdata));
+            }
+    
             foreach($headers as $header) {
                 // Mock sending headers.
                 [$key, $value] = explode(':', $header);
@@ -296,17 +311,25 @@ class testing {
                 unset($_SERVER[$key]);
             }
 
+            params::reset_php_input();
             $response = ob_get_clean();
             if (false !== ($errorpos = strpos($response, 'ERROR: '))) {
                 $error = substr($response, $errorpos + 7);
                 $response = substr($response, 0, $errorpos);
             }
             return [
-                'info'     => ['http_code' => http_response_code()],
+                'info'     => ['http_code' => webhook::get_response_code()],
                 'response' => trim($response),
                 'error'    => trim($error ?? ''),
             ];
         }
+
+        // Manual testing.
+        $localurl = new url('/');
+        if ($localurl->get_host() !== 'localhost') {
+            throw new moodle_exception("Cannot use " . __METHOD__ . " outside testing enviroment");
+        }
+
         require_once("{$CFG->libdir}/filelib.php");
 
         $curl = new curl(['ignoresecurity' => true]);

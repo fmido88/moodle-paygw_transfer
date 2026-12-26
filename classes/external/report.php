@@ -27,6 +27,7 @@ namespace paygw_transfer\external;
 use context_system;
 use core_external\external_multiple_structure;
 use paygw_transfer\local\messages\message;
+use paygw_transfer\local\sync\sync;
 use paygw_transfer\local\utils\utils;
 
 defined('MOODLE_INTERNAL') || die();
@@ -62,6 +63,8 @@ class report extends external_api {
                     'timefrom' => new external_value(PARAM_INT, 'search from this time.'),
                     'timeto'   => new external_value(PARAM_INT, 'search to this time.'),
                     'subject'  => new external_value(PARAM_TEXT, 'Who and where did this message used.'),
+                    'reference' => new external_value(PARAM_ALPHANUM, 'The reference number of the transfer.', VALUE_DEFAULT, ''),
+                    'origin'    => new external_value(PARAM_ALPHANUM, 'The identifier of the message in the calling site.', VALUE_DEFAULT, ''),
                 ]
             );
     }
@@ -78,61 +81,21 @@ class report extends external_api {
      * @return array instance information.
      * @throws moodle_exception
      */
-    public static function other_mark_done($sender, $amount, $from, $to, $subject) {
-        global $DB;
-
-        $params = [
+    public static function other_mark_done($sender, $amount, $from, $to, $subject, $reference = '', $origin = '') {
+        $params = self::validate_parameters(self::other_mark_done_parameters(), [
             'sender'     => $sender,
             'amount'     => $amount,
             'timefrom'   => $from,
             'timeto'     => $to,
             'subject'    => $subject,
-        ];
+            'reference'  => $reference,
+            'origin'     => $origin,
+        ]);
+        $context = context_system::instance();
+        self::validate_context($context);
+        require_capability('paygw/transfer:markdone', $context);
 
-        try {
-            $params = self::validate_parameters(self::other_mark_done_parameters(), $params);
-            $where = 'amount = :amount AND sender = :sender AND timecreated BETWEEN :timefrom AND :timeto';
-            $records = $DB->get_records_select('paygw_transfer_messages', $where, $params);
-        } catch (moodle_exception $e) {
-            $error = $e->getMessage();
-            $trace = $e->getTraceAsString();
-            $msg = "$error \n Trace: $trace";
-            return [
-                'status' => 'error',
-                'msg'    => $msg,
-            ];
-        }
-
-        if (empty($records)) {
-            $msg = "Record Not found, Sender: $sender, Amount: $amount, timefrom: $from, timeto: $to";
-            return [
-                'status' => 'error',
-                'msg'    => $msg,
-            ];
-        }
-
-        foreach ($records as $record) {
-            $data = new stdClass;
-            $data->id = $record->id;
-            $data->done = 1;
-            $data->subject = $params['subject'];
-            $data->timeupdated = time();
-
-            try {
-                $DB->update_record('paygw_transfer_messages', $data); // Mark it as done.
-            } catch (moodle_exception $e) {
-                $error = $e->getMessage();
-                $error .= "\n" . $e->getTraceAsString();
-                return [
-                    'status' => 'error',
-                    'msg'    => $error,
-                ];
-            }
-        }
-
-        return [
-            'status' => 'done',
-        ];
+        return ['status' => sync::receive(...array_values($params))];
     }
 
     /**
@@ -143,7 +106,7 @@ class report extends external_api {
     public static function other_mark_done_returns() {
         return new external_single_structure(
             [
-                'status' => new external_value(PARAM_TEXT, 'done or error'),
+                'status' => new external_value(PARAM_TEXT, 'done, notfound or usedbefore'),
                 'msg'    => new external_value(PARAM_TEXT, 'Error', VALUE_OPTIONAL),
             ]
         );
@@ -178,6 +141,9 @@ class report extends external_api {
         $message = new message($id);
         $message->set_done($done);
         $message->update();
+        if ($done) {
+            sync::queue($message);
+        }
         return true;
     }
 
@@ -207,7 +173,7 @@ class report extends external_api {
     public static function delete_message($id) {
         [
             'id'   => $id,
-        ] = self::validate_parameters(self::mark_done_parameters(), compact('id'));
+        ] = self::validate_parameters(self::delete_message_parameters(), compact('id'));
         $context = context_system::instance();
 
         self::validate_context($context);

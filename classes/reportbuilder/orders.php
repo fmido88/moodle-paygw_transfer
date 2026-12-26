@@ -84,7 +84,7 @@ class orders extends system_report {
 
         $action = new action(
             new url('/payment/gateway/transfer/actions/delete.php', ['id' => ':id']),
-            new pix_icon('i/delete', get_string('done', $component)),
+            new pix_icon('i/delete', get_string('deleteorder', $component)),
             ['data-id' => ':id', 'data-action' => 'delete'],
             false,
             new lang_string('deleteorder', $component)

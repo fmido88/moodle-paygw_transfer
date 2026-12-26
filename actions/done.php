@@ -23,7 +23,6 @@
  */
 
 use paygw_transfer\form\mark_done;
-use paygw_transfer\local\messages\message;
 
 require_once('../../../../config.php');
 
@@ -50,11 +49,10 @@ if ($form->is_cancelled()) {
 
 if ($data = $form->get_data()) {
     if (!empty($data->messageid)) {
-        $message = new message($data->messageid);
-        $form->order->set_messageid($data->messageid);
-        $message->completed($form->order->get_userid());
+        $form->order->pay_with_message($data->messageid);
+    } else {
+        $form->order->payment_complete();
     }
-    $form->order->payment_complete();
     redirect($redirect);
 }
 

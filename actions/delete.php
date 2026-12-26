@@ -36,7 +36,7 @@ $url = new moodle_url('/payment/gateway/transfer/actions/delete.php', ['id' => $
 $PAGE->set_context($context);
 $PAGE->set_url($url);
 
-$title = get_string('markdone', 'paygw_transfer');
+$title = get_string('deleteorder', 'paygw_transfer');
 $PAGE->set_title($title);
 $PAGE->set_heading($title);
 

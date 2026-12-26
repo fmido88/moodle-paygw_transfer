@@ -119,6 +119,9 @@ class utils {
             $nospaces = core_text::substr($nospaces, 2);
         } else if (strpos($nospaces, '002') === 0) {
             $nospaces = core_text::substr($nospaces, 3);
+        } else if (strpos($nospaces, '201') === 0) {
+            // The country code after the plus sign is cleaned.
+            $nospaces = core_text::substr($nospaces, 1);
         }
 
         $valid = $cleaned === $nospaces;
@@ -312,7 +315,7 @@ class utils {
             return $old;
         }
 
-        $new = md5(uniqid(rand(), true));
+        $new = bin2hex(random_bytes(16));
         set_config('secret', $new, 'paygw_transfer');
         return $new;
     }

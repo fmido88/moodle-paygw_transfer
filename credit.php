@@ -24,13 +24,27 @@
 
 use paygw_transfer\form\credit;
 
-require_once(__DIR__.'/../../config.php');
+require_once(__DIR__ . '/../../../config.php');
 require_once($CFG->dirroot.'/payment/gateway/transfer/lib.php');
 
 require_login(null, false);
 
+if (!get_config('paygw_transfer', 'enablecredit')) {
+    throw new moodle_exception('topupdisabled', 'paygw_transfer');
+}
+
+$title = get_string('topupbytransfer', 'paygw_transfer');
+$PAGE->set_url(new moodle_url('/payment/gateway/transfer/credit.php'));
+$PAGE->set_context(context_system::instance());
+$PAGE->set_heading($title);
+$PAGE->set_title($title);
+
 $form = new credit(customdata: ['type' => credit::WALLET]);
 $form->process();
 
-// Should never reach here.
-throw new moodle_exception('No submitted data found');
+// The data is missing or not valid, show the form again with the errors.
+echo $OUTPUT->header();
+
+echo $form->render();
+
+echo $OUTPUT->footer();
