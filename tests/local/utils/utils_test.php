@@ -216,5 +216,29 @@ class utils_test extends advanced_testcase {
         // Test that other domains are preserved.
         $this->assertEquals('userother.com', utils::clean_instapay_account('user@other.com'));
     }
+
+    /**
+     * InstaPay addresses as typed by users.
+     * @return array
+     */
+    public static function typed_address_provider(): array {
+        return [
+            'full domain' => ['name@instapay.com', 'name'],
+            'upper case with spaces' => ['NAME @InstaPay ', 'name'],
+            'another domain' => ['user@other.com', 'userother.com'],
+        ];
+    }
+
+    /**
+     * Only the InstaPay domain is removed from a typed address.
+     *
+     * @dataProvider typed_address_provider
+     * @param string $typed
+     * @param string $expected
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('typed_address_provider')]
+    public function test_clean_typed_instapay_address(string $typed, string $expected): void {
+        $this->assertSame($expected, \paygw_transfer\local\utils\utils::clean_instapay_account($typed));
+    }
 }
 

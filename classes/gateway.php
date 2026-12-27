@@ -31,6 +31,16 @@ class gateway extends \core_payment\gateway {
      * @param \core_payment\form\account_gateway $form
      */
     public static function add_configuration_to_gateway_form(\core_payment\form\account_gateway $form): void {
+        $mform = $form->get_mform();
+        foreach (['walletnumbers', 'instapayaddresses'] as $name) {
+            $mform->addElement('textarea', $name, get_string("{$name}_config", 'paygw_transfer'), ['rows' => 3, 'cols' => 50]);
+            $mform->setType($name, PARAM_TEXT);
+            $mform->addHelpButton($name, "account_$name", 'paygw_transfer');
+        }
+
+        $accountid = $form->get_gateway_persistent()->get('accountid');
+        $mform->addElement('static', 'transferaccountid', get_string('accountid', 'paygw_transfer'),
+                           get_string('accountid_desc', 'paygw_transfer', $accountid));
     }
 
     /**

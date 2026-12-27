@@ -17,7 +17,9 @@
 namespace paygw_transfer\local\webhook;
 
 use core\exception\coding_exception;
+use core_text;
 use paygw_transfer\exceptions\secret_key_exception;
+use paygw_transfer\local\claims\claim;
 use paygw_transfer\local\messages\message;
 use paygw_transfer\local\order\order;
 use paygw_transfer\local\utils\utils;
@@ -131,15 +133,56 @@ class webhook {
      */
     protected const REFERENCE_REGEX = '/(?:رقم العملية|\bRef(?:erence)?(?:\s+number)?)\s*:?\s*(\d{6,})/iu';
 
+    /** The amount and the sender are read. */
+    public const STATE_READ = 0;
+
+    /** Looks like a received transfer, but its amount or its sender cannot be read. */
+    public const STATE_UNREAD = 1;
+
+    /** Not about received money. */
+    public const STATE_OTHER = 2;
+
+    /** The account id sent with the message does not exist, only the staff can use this message. */
+    public const ACCOUNT_UNKNOWN = -1;
+
+    /**
+     * The state of the message, one of STATE_
+     * @var int
+     */
+    protected int $state = self::STATE_READ;
+
+    /**
+     * The operation number.
+     * @var string
+     */
+    protected string $reference = '';
+
+    /**
+     * The only payment account that can use this message, null for any.
+     * @var int|null
+     */
+    protected ?int $accountid = null;
+
+    /**
+     * When the SMS is sent.
+     * @var int|null
+     */
+    protected ?int $timesent = null;
+
     /**
      * Constructor for message object.
      * @param string $message
+     * @param bool $checksecret false only for a message that is already saved.
+     * @param bool $strict throw an exception if the message cannot be read, for the unit tests.
      */
     public function __construct(
         /** @var string The message content. */
-        protected string $message
+        protected string $message,
+        bool $checksecret = true,
+        /** @var bool Throw an exception if the message cannot be read. */
+        protected bool $strict = PHPUNIT_TEST
     ) {
-        $this->process();
+        $this->process($checksecret);
     }
     /**
      * Check the secret key.
@@ -170,12 +213,12 @@ class webhook {
      */
     protected function extract_amount() {
         if ($this->is_incoming()) {
-            foreach (static::AMOUNT_REGEX as $pattern) {
-                if (!preg_match($pattern, $this->message, $matches)) {
+            foreach (self::with_custom(patterns::AMOUNT, static::AMOUNT_REGEX) as $pattern) {
+                if (!self::match($pattern, $this->message, $matches)) {
                     continue;
                 }
 
-                $amount = (float)str_replace([',', '٬'], '', $matches[1]);
+                $amount = (float)str_replace([',', '٬', ' '], '', $matches[1]);
                 if ($amount > 0) {
                     $this->amount = $amount;
                     break;
@@ -183,7 +226,7 @@ class webhook {
             }
         }
 
-        if (PHPUNIT_TEST && empty($this->amount)) {
+        if ($this->strict && empty($this->amount)) {
             throw new coding_exception("Cannot extract the amount sent from the message.", $this->message);
         }
     }
@@ -198,6 +241,12 @@ class webhook {
             return false;
         }
 
+        foreach (patterns::get(patterns::IGNORE) as $pattern) {
+            if (@preg_match($pattern, $this->message)) {
+                return false;
+            }
+        }
+
         return preg_match(static::INCOMING_REGEX, $this->message) || !preg_match(static::OUTGOING_REGEX, $this->message);
     }
 
@@ -206,19 +255,21 @@ class webhook {
      * @return bool
      */
     protected function extract_instapay_sender(): bool {
-        if (!preg_match(static::SENDER_INSTAPAY_REGEX, $this->message, $matches)) {
-            return false;
+        foreach (self::with_custom(patterns::INSTAPAY, [static::SENDER_INSTAPAY_REGEX]) as $pattern) {
+            if (!self::match($pattern, $this->message, $matches)) {
+                continue;
+            }
+
+            // The same cleaning as the address written by the user, to be able to match both.
+            $sender = utils::clean_instapay_account($matches[1]);
+            if ($sender !== '') {
+                $this->gateway = utils::GATEWAY_INSTAPAY;
+                $this->sender = core_text::substr($sender, 0, 100);
+                return true;
+            }
         }
 
-        // The same cleaning as the address written by the user, to be able to match both.
-        $sender = utils::clean_instapay_account($matches[1]);
-        if ($sender === '') {
-            return false;
-        }
-
-        $this->gateway = utils::GATEWAY_INSTAPAY;
-        $this->sender = $sender;
-        return true;
+        return false;
     }
 
     /**
@@ -226,10 +277,16 @@ class webhook {
      * @return bool
      */
     protected function extract_wallet_sender(): bool {
-        foreach (static::SENDER_WALLET_REGEX as $pattern) {
-            if (preg_match($pattern, $this->message, $matches)) {
+        foreach (self::with_custom(patterns::WALLET, static::SENDER_WALLET_REGEX) as $pattern) {
+            if (!self::match($pattern, $this->message, $matches)) {
+                continue;
+            }
+
+            // The same form as the number written by the user.
+            $sender = utils::clean_wallet_number($matches[1]);
+            if ($sender !== '') {
                 $this->gateway = utils::GATEWAY_WALLET;
-                $this->sender = $matches[1];
+                $this->sender = $sender;
                 return true;
             }
         }
@@ -249,7 +306,7 @@ class webhook {
 
         $this->gateway ??= utils::GATEWAY_WALLET;
 
-        if (PHPUNIT_TEST && empty($this->sender)) {
+        if ($this->strict && empty($this->sender)) {
             throw new coding_exception("Cannot extract the sender from the message", $this->message);
         }
     }
@@ -260,7 +317,38 @@ class webhook {
      * @return string empty if there is none.
      */
     public static function extract_reference(string $message): string {
-        return preg_match(static::REFERENCE_REGEX, $message, $matches) ? $matches[1] : '';
+        foreach (self::with_custom(patterns::REFERENCE, [static::REFERENCE_REGEX]) as $pattern) {
+            if (self::match($pattern, $message, $matches)) {
+                // The other sites accept only letters and numbers.
+                $reference = preg_replace('/[^a-zA-Z0-9]/', '', $matches[1]);
+                if ($reference !== '') {
+                    return substr($reference, 0, 64);
+                }
+            }
+        }
+
+        return '';
+    }
+
+    /**
+     * Get the patterns of the administrator then the built-in ones.
+     * @param string $type
+     * @param string[] $builtin
+     * @return string[]
+     */
+    private static function with_custom(string $type, array $builtin): array {
+        return array_merge(patterns::get($type), $builtin);
+    }
+
+    /**
+     * Match a pattern, one that fails or that has an empty first group is not a match.
+     * @param string $pattern
+     * @param string $text
+     * @param array|null $matches
+     * @return bool
+     */
+    private static function match(string $pattern, string $text, ?array &$matches): bool {
+        return @preg_match($pattern, $text, $matches) === 1 && trim($matches[1] ?? '') !== '';
     }
 
     /**
@@ -269,7 +357,10 @@ class webhook {
      */
     protected function clear_balance() {
         // Remove the balance.
-        $this->message = trim(preg_replace(static::BALANCE_REGEX, ' ', $this->message) ?? $this->message);
+        foreach (self::with_custom(patterns::BALANCE, static::BALANCE_REGEX) as $pattern) {
+            $this->message = @preg_replace($pattern, ' ', $this->message) ?? $this->message;
+        }
+        $this->message = trim($this->message);
     }
 
     /**
@@ -295,6 +386,61 @@ class webhook {
     }
 
     /**
+     * Get the state of the message.
+     * @return int one of STATE_
+     */
+    public function get_state(): int {
+        return $this->state;
+    }
+
+    /**
+     * Get the operation number.
+     * @return string empty if there is none.
+     */
+    public function get_reference(): string {
+        return $this->reference;
+    }
+
+    /**
+     * Set the payment account that can use this message.
+     * @param int|null $accountid null for any account.
+     * @return void
+     */
+    public function set_accountid(?int $accountid): void {
+        global $DB;
+        if ($accountid !== null && !$DB->record_exists('payment_accounts', ['id' => $accountid])) {
+            // Not lost, and not opened for all the accounts.
+            $accountid = self::ACCOUNT_UNKNOWN;
+        }
+        $this->accountid = $accountid;
+    }
+
+    /**
+     * Get the payment account that can use this message.
+     * @return int|null null for any, ACCOUNT_UNKNOWN if it does not exist.
+     */
+    public function get_accountid(): ?int {
+        return $this->accountid;
+    }
+
+    /**
+     * Set the time at which the SMS is sent.
+     * @param int|null $time null if unknown.
+     * @return void
+     */
+    public function set_time_sent(?int $time): void {
+        $this->timesent = $time;
+    }
+
+    /**
+     * Get the time at which the SMS is sent.
+     * @return int|null
+     */
+    public function get_time_sent(): ?int {
+        return $this->timesent;
+    }
+
+    /**
      * Save the message data in database.
      * @return message
      */
@@ -303,10 +449,11 @@ class webhook {
         return $message;
     }
     /**
-     * Check if there is saved data and deliver the order automatically.
+     * Check if the sender is saved for a user, and pay the only order of this user that has the exact amount.
      * @param message $message
+     * @return bool if an order is paid.
      */
-    public function check_saved(message $message): bool {
+    public static function check_saved(message $message): bool {
         global $DB;
         $sender = $message->sender;
 
@@ -318,30 +465,47 @@ class webhook {
                 return false;
             }
             $saved = reset($saved);
-            // Automatically deliver the order.
-            // This is a bit tricky as the user could have two or more orders.
-            // for now just deliver the latest order with the exact amount of the message.
-            $orders = order::get_orders_by_user($saved->userid, true, $message->get_amount());
-            $msgamount = $message->get_amount();
-            foreach ($orders as $order) {
-                $cost = $order->get_cost();
-                if ($cost >= (floor($msgamount) - 0.01) && $cost <= (ceil($msgamount) + 0.01)) {
-                    $order->pay_with_message($message->id);
-                    return true;
-                }
+            if (claim::is_sender_of_others($sender, $saved->userid)) {
+                return false;
             }
+
+            $orders = array_filter(
+                order::get_orders_by_user($saved->userid, true),
+                fn(order $order) => abs($order->get_cost() - $message->get_amount()) < 0.01
+                    && $message->fits_account($order->get_account_id())
+            );
+            if (\count($orders) !== 1) {
+                // Nothing to pay, or no way to know which one.
+                return false;
+            }
+
+            $claim = claim::create_for_order(reset($orders), $message);
+            $claim->process();
+            return $claim->status === claim::COMPLETED;
         }
         return false;
     }
 
     /**
      * Process the message but not saving it.
+     * @param bool $checksecret
      * @return void
      */
-    protected function process(): void {
-        $this->check_secret();
+    protected function process(bool $checksecret = true): void {
+        if ($checksecret) {
+            $this->check_secret();
+        }
         $this->extract_amount();
         $this->extract_sender();
+        // Before cleaning the balance, a wrong pattern may remove more than it.
+        $this->reference = self::extract_reference($this->message);
+
+        if (!$this->is_incoming()) {
+            $this->state = self::STATE_OTHER;
+        } else if ($this->amount <= 0 || $this->sender === '') {
+            $this->state = self::STATE_UNREAD;
+        }
+
         $this->clear_balance();
     }
 

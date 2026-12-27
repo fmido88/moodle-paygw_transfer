@@ -142,7 +142,10 @@ class report extends external_api {
         $message->set_done($done);
         $message->update();
         if ($done) {
+            \paygw_transfer\event\message_used::create_from_message($message)->trigger();
             sync::queue($message);
+        } else {
+            \paygw_transfer\event\message_reopened::create_from_message($message)->trigger();
         }
         return true;
     }

@@ -73,6 +73,45 @@ function xmldb_paygw_transfer_upgrade($oldversion = 0) {
         upgrade_plugin_savepoint(true, 2026122601, 'paygw', 'transfer');
     }
 
+    if ($oldversion < 2026122700) {
+        $table = new xmldb_table('paygw_transfer_messages');
+
+        // Long InstaPay addresses.
+        $dbman->change_field_precision($table, new xmldb_field('sender', XMLDB_TYPE_CHAR, '100', null, null, null, null, 'amount'));
+        $dbman->change_field_precision(
+            new xmldb_table('paygw_transfer_saved'),
+            new xmldb_field('sender', XMLDB_TYPE_CHAR, '100', null, null, null, null, 'userid')
+        );
+
+        $fields = [
+            new xmldb_field('reference', XMLDB_TYPE_CHAR, '64', null, null, null, null, 'sender'),
+            new xmldb_field('accountid', XMLDB_TYPE_INTEGER, '10', null, null, null, null, 'reference'),
+            new xmldb_field('state', XMLDB_TYPE_INTEGER, '1', null, XMLDB_NOTNULL, null, '0', 'accountid'),
+            new xmldb_field('timesent', XMLDB_TYPE_INTEGER, '10', null, null, null, null, 'origin'),
+            new xmldb_field('timerenewed', XMLDB_TYPE_INTEGER, '10', null, null, null, null, 'timesent'),
+        ];
+        foreach ($fields as $field) {
+            if (!$dbman->field_exists($table, $field)) {
+                $dbman->add_field($table, $field);
+            }
+        }
+
+        $index = new xmldb_index('sender-amount', XMLDB_INDEX_NOTUNIQUE, ['sender', 'amount']);
+        if (!$dbman->index_exists($table, $index)) {
+            $dbman->add_index($table, $index);
+        }
+
+        $table = new xmldb_table('paygw_transfer_claims');
+        if (!$dbman->table_exists($table)) {
+            $dbman->install_one_table_from_xmldb_file(__DIR__ . '/install.xml', 'paygw_transfer_claims');
+        }
+
+        paygw_transfer_fill_references();
+
+        // Transfer savepoint reached.
+        upgrade_plugin_savepoint(true, 2026122700, 'paygw', 'transfer');
+    }
+
     paygw_transfer_migrate();
 
     return true;

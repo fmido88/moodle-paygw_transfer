@@ -139,6 +139,31 @@ final class upgrade_test extends \advanced_testcase {
         // Conditionally launch create table for vc_sms.
         $dbman->create_table($table);
     }
+
+    public function test_fill_references(): void {
+        global $DB, $CFG;
+        $this->resetAfterTest();
+        require_once("{$CFG->dirroot}/payment/gateway/transfer/db/upgradelib.php");
+
+        $insert = fn(string $text, ?string $reference = null) => $DB->insert_record('paygw_transfer_messages', (object)[
+            'subject' => '',
+            'message' => $text,
+            'reference' => $reference,
+            'timecreated' => time(),
+        ]);
+        $arabic = $insert(testing::mock_vodafone_cash_message(reference: '018146640963', temp: 'ar'));
+        $english = $insert('Received EGP100 from 01012345678. Ref: 1234567 Available Balance: 10');
+        $instapay = $insert(testing::mock_instapay_message());
+        $filled = $insert('Ref: 7654321', '1111111');
+
+        paygw_transfer_fill_references();
+
+        $get = fn(int $id) => $DB->get_field('paygw_transfer_messages', 'reference', ['id' => $id]);
+        $this->assertSame('018146640963', $get($arabic));
+        $this->assertSame('1234567', $get($english));
+        $this->assertNull($get($instapay));
+        $this->assertSame('1111111', $get($filled));
+    }
 }
 
 if (!function_exists('array_find')) {

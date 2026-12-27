@@ -30,6 +30,8 @@ class credit_test extends advanced_testcase {
     public function setUp(): void {
         parent::setUp();
         $this->resetAfterTest(true);
+        // The notifications of a disabled plugin are not sent.
+        \core\plugininfo\paygw::enable_plugin('transfer', 1);
         $this->setAdminUser();
         $this->generator = $this->getDataGenerator()->get_plugin_generator('paygw_transfer');
     }
@@ -62,7 +64,9 @@ class credit_test extends advanced_testcase {
         $mform = new credit(null, ['type' => credit::WALLET]);
         $data = ['gateway' => 1, 'sender' => '01099999999', 'amount' => 999, 'day' => time()];
         $errors = $mform->validation($data, []);
-        $this->assertArrayHasKey('sender', $errors); // nomatchdata
+        // The user can wait for the message.
+        $this->assertEmpty($errors);
+        $this->assertTrue($mform->validate_data($data));
     }
 
     public function test_validation_multiple_matches() {
@@ -73,7 +77,32 @@ class credit_test extends advanced_testcase {
         $mform = new credit(null, ['type' => credit::WALLET]);
         $data = ['gateway' => 1, 'sender' => '01012345678', 'amount' => 100, 'day' => $time];
         $errors = $mform->validation($data, []);
-        $this->assertArrayHasKey('sender', $errors); // multiplemsgs
+        // Accepted, and sent to the staff when processed.
+        $this->assertEmpty($errors);
+    }
+
+    public function test_multiple_matches_need_review(): void {
+        global $USER;
+        $time = time();
+        $first = $this->generator->create_message(100.0, '01012345678', $time);
+        $second = $this->generator->create_message(100.0, '01012345678', $time);
+        credit::mock_submit([
+            'gateway'  => 1,
+            'sender'   => '01012345678',
+            'amount'   => 100.0,
+            'day'      => $time,
+            'return'   => '/testreturn',
+            'category' => 0,
+        ]);
+
+        (new credit(null, ['type' => credit::WALLET]))->process();
+
+        $claims = \paygw_transfer\local\claims\claim::get_by_user($USER->id);
+        $this->assertCount(1, $claims);
+        $this->assertSame('review', reset($claims)->status);
+        $this->assertSame('multiple', reset($claims)->reason);
+        $this->assertFalse((new \paygw_transfer\local\messages\message($first))->is_done());
+        $this->assertFalse((new \paygw_transfer\local\messages\message($second))->is_done());
     }
 
     public function test_validation_already_done() {

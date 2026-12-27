@@ -24,6 +24,8 @@
 
 use paygw_transfer\admin\admin_setting_confightmleditorwithimages;
 use paygw_transfer\admin\admin_setting_othersites;
+use paygw_transfer\admin\admin_setting_patterns;
+use paygw_transfer\local\webhook\patterns;
 
 defined('MOODLE_INTERNAL') || die;
 
@@ -38,6 +40,27 @@ if ($ADMIN->fulltree) {
                                                     get_string('limitbetween_desc', 'paygw_transfer'),
                                                     12 * HOURSECS,
                                                     HOURSECS));
+    $settings->add(new admin_setting_configtext('paygw_transfer/maxtries',
+                                                get_string('maxtries', 'paygw_transfer'),
+                                                get_string('maxtries_desc', 'paygw_transfer'), 3, '/^[1-9]\d?$/', 5));
+    $settings->add(new admin_setting_configduration('paygw_transfer/expiry',
+                                                    get_string('expiry', 'paygw_transfer'),
+                                                    get_string('expiry_desc', 'paygw_transfer'),
+                                                    WEEKSECS,
+                                                    DAYSECS));
+    $settings->add(new admin_setting_configcheckbox('paygw_transfer/autodeliver',
+                                                    get_string('autodeliver', 'paygw_transfer'),
+                                                    get_string('autodeliver_desc', 'paygw_transfer'), 0));
+    $settings->add(new admin_setting_configduration('paygw_transfer/silentperiod',
+                                                    get_string('silentperiod', 'paygw_transfer'),
+                                                    get_string('silentperiod_desc', 'paygw_transfer'),
+                                                    WEEKSECS,
+                                                    DAYSECS));
+    $settings->add(new admin_setting_configduration('paygw_transfer/keeptext',
+                                                    get_string('keeptext', 'paygw_transfer'),
+                                                    get_string('keeptext_desc', 'paygw_transfer'),
+                                                    0,
+                                                    DAYSECS));
 
     $settings->add(new admin_setting_othersites('paygw_transfer/othersites',
                                                 get_string('othersites', 'paygw_transfer'),
@@ -68,6 +91,15 @@ if ($ADMIN->fulltree) {
                                                       get_string('instapayaddresses_config', 'paygw_transfer'),
                                                       get_string('instapayaddresses_config_desc', 'paygw_transfer'),
                                                       ''));
+
+    $testurl = new moodle_url('/payment/gateway/transfer/testpatterns.php');
+    $settings->add(new admin_setting_heading('paygw_transfer/patterns',
+                                             get_string('patterns', 'paygw_transfer'),
+                                             get_string('patterns_desc', 'paygw_transfer', $testurl->out())));
+    foreach (array_keys(patterns::TYPES) as $type) {
+        $settings->add(new admin_setting_patterns($type));
+    }
+
     \core_payment\helper::add_common_gateway_settings($settings, 'paygw_transfer');
 }
 
@@ -81,6 +113,12 @@ $url = new moodle_url('/payment/gateway/transfer/result.php');
 $report = new admin_externalpage('paygw_transfer_messages',
                                 get_string('messages_report', 'paygw_transfer'),
                                 $url, 'paygw/transfer:viewsms');
+$ADMIN->add('reports', $report);
+
+$url = new moodle_url('/payment/gateway/transfer/claims.php');
+$report = new admin_externalpage('paygw_transfer_claims',
+                                get_string('claims', 'paygw_transfer'),
+                                $url, 'paygw/transfer:markdone');
 $ADMIN->add('reports', $report);
 
 $url = new moodle_url('/payment/gateway/transfer/saved_senders.php');

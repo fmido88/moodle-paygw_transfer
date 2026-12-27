@@ -39,3 +39,19 @@ function paygw_transfer_migrate() {
         }
     }
 }
+
+/**
+ * Store the operation number of the old messages in its own field.
+ * The pattern is written here because an upgrade step must not depend on code that may change later.
+ * @return void
+ */
+function paygw_transfer_fill_references() {
+    global $DB;
+    $records = $DB->get_recordset_select('paygw_transfer_messages', 'reference IS NULL', null, 'id', 'id, message');
+    foreach ($records as $record) {
+        if (preg_match('/(?:رقم العملية|\bRef(?:erence)?(?:\s+number)?)\s*:?\s*(\d{6,64})/iu', $record->message, $matches)) {
+            $DB->set_field('paygw_transfer_messages', 'reference', $matches[1], ['id' => $record->id]);
+        }
+    }
+    $records->close();
+}

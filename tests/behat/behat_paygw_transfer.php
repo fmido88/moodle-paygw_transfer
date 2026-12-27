@@ -176,7 +176,7 @@ class behat_paygw_transfer extends behat_base {
     }
 
     /**
-     * Store transfer messages received now. Columns: sender, amount and optionally done (0 or 1).
+     * Store transfer messages received now. Columns: sender, amount and optionally done (0 or 1) and days since receiving it.
      * A sender that is not a mobile number is an InstaPay address.
      *
      * @Given the following transfer messages exist:
@@ -187,6 +187,7 @@ class behat_paygw_transfer extends behat_base {
 
         foreach ($table->getColumnsHash() as $row) {
             $from = preg_match('/^01\d{9}$/', $row['sender']) ? $row['sender'] : $row['sender'] . '@instapay';
+            $time = time() - (int)($row['days'] ?? 0) * DAYSECS;
             $DB->insert_record('paygw_transfer_messages', (object)[
                 'message'      => "You have received {$row['amount']} EGP from {$from}",
                 'sender'       => $row['sender'],
@@ -195,8 +196,8 @@ class behat_paygw_transfer extends behat_base {
                 'subject'      => '',
                 'receiverid'   => 0,
                 'chargerid'    => 0,
-                'timecreated'  => time(),
-                'timemodified' => time(),
+                'timecreated'  => $time,
+                'timemodified' => $time,
             ]);
         }
     }

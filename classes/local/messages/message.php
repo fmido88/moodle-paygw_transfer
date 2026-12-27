@@ -38,6 +38,11 @@ use stdClass;
  * @property int    $receiverid
  * @property int    $chargerid
  * @property ?string $origin the identifier of this message in the other site that used it.
+ * @property ?string $reference the operation number.
+ * @property ?int    $accountid the only payment account that can use it, null for any.
+ * @property int     $state one of webhook::STATE_
+ * @property ?int    $timesent when the SMS is sent.
+ * @property ?int    $timerenewed when it is made valid again after its expiry.
  * @package    paygw_transfer
  * @copyright  2026 Mohammad Farouk <phun.for.physics@gmail.com>
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
@@ -47,6 +52,9 @@ class message {
      * Database table for messages.
      */
     public const TABLE = webhook::MESSAGES_TABLE;
+
+    /** The same transfer without an operation number, received again within this number of seconds, is not saved twice. */
+    public const DUPLICATE_PERIOD = 10;
 
     /**
      * The message record object.
@@ -87,7 +95,7 @@ class message {
      * @return void
      */
     public function __set($name, $value) {
-        if (\in_array($name, ['id', 'timecreated', 'sender', 'amount', 'message'])) {
+        if (\in_array($name, ['id', 'timecreated', 'timerenewed', 'sender', 'amount', 'message'])) {
             throw new coding_exception("The property '\${$name}' is immutable.");
         }
 
@@ -115,6 +123,150 @@ class message {
     }
 
     /**
+     * Get the time of the transfer: when the SMS is sent if known, or when it is received.
+     * @return int
+     */
+    public function get_time(): int {
+        return (int)($this->record->timesent ?: $this->record->timecreated);
+    }
+
+    /**
+     * Get the gateway of this message from its sender.
+     * @return int one of utils::GATEWAY_
+     */
+    public function get_gateway(): int {
+        return utils::validate_wallet_number((string)$this->record->sender) ? utils::GATEWAY_WALLET : utils::GATEWAY_INSTAPAY;
+    }
+
+    /**
+     * Get the operation number.
+     * @return string empty if there is none.
+     */
+    public function get_reference(): string {
+        return self::reference_of($this->record);
+    }
+
+    /**
+     * The condition of the messages that may be the same transfer.
+     * The sender is deleted with the data of its user, the operation number is still there.
+     * @param string $sender
+     * @param float $amount
+     * @param string $reference empty if there is none.
+     * @return array{0: string, 1: array} the SQL and its parameters.
+     */
+    public static function get_same_sql(string $sender, float $amount, string $reference): array {
+        $where = 'amount = :amount AND (sender = :sender';
+        $params = ['amount' => $amount, 'sender' => $sender];
+        if ($reference !== '') {
+            $where .= ' OR reference = :reference';
+            $params['reference'] = $reference;
+        }
+        return ["$where)", $params];
+    }
+
+    /**
+     * Get the operation number of a record.
+     * @param stdClass $record must have the fields message and reference.
+     * @return string
+     */
+    public static function reference_of(stdClass $record): string {
+        return ($record->reference ?? '') ?: webhook::extract_reference($record->message);
+    }
+
+    /**
+     * How long an unused message is valid.
+     * @return int in seconds, 0 for ever.
+     */
+    public static function get_expiry(): int {
+        $expiry = get_config('paygw_transfer', 'expiry');
+        return $expiry === false ? WEEKSECS : max(0, (int)$expiry);
+    }
+
+    /**
+     * If this message is not used in time.
+     * It is calculated from the time of receiving it, because the SMS itself may be delayed.
+     * @return bool
+     */
+    public function is_expired(): bool {
+        $expiry = self::get_expiry();
+        if (!$expiry || $this->is_done()) {
+            return false;
+        }
+
+        return max((int)$this->record->timecreated, (int)$this->record->timerenewed) < time() - $expiry;
+    }
+
+    /**
+     * Make an expired message valid again, for the same period.
+     * @return void
+     */
+    public function unexpire(): void {
+        require_capability('paygw/transfer:unexpire', \core\context\system::instance());
+        if (!$this->is_expired()) {
+            throw new moodle_exception('notexpired', 'paygw_transfer');
+        }
+
+        $this->record->timerenewed = time();
+        $this->update();
+        \paygw_transfer\event\message_unexpired::create_from_message($this)->trigger();
+        \paygw_transfer\task\process_message::queue($this);
+    }
+
+    /**
+     * If this message can pay to an account.
+     * @param int $accountid
+     * @param bool $staff a member of the staff can use a message sent with an unknown account.
+     * @return bool
+     */
+    public function fits_account(int $accountid, bool $staff = false): bool {
+        $own = $this->record->accountid;
+        return $own === null || (int)$own === $accountid || ($staff && (int)$own === webhook::ACCOUNT_UNKNOWN);
+    }
+
+    /**
+     * The condition of the messages that are not used and not expired.
+     * @param string $alias the alias of the messages table, if any.
+     * @return array{0: string, 1: array} the SQL and its parameters.
+     */
+    public static function get_usable_sql(string $alias = ''): array {
+        $prefix = $alias === '' ? '' : "$alias.";
+        $where = "COALESCE({$prefix}done, 0) = 0";
+        $params = [];
+
+        if ($expiry = self::get_expiry()) {
+            $where .= " AND ({$prefix}timecreated >= :usable1 OR {$prefix}timerenewed >= :usable2)";
+            $params['usable1'] = $params['usable2'] = time() - $expiry;
+        }
+
+        return [$where, $params];
+    }
+
+    /**
+     * Read the message again, after changing the patterns. Only for a message that is not used and was not read before.
+     * @return bool if it is read now.
+     */
+    public function reread(): bool {
+        if ($this->is_done() || (int)$this->record->state !== webhook::STATE_UNREAD) {
+            return false;
+        }
+
+        $webhook = new webhook($this->record->message, false, false);
+        $this->record->message   = $webhook->get_message();
+        $this->record->amount    = $webhook->get_amount();
+        $this->record->sender    = $webhook->get_sender();
+        $this->record->reference = $webhook->get_reference() ?: null;
+        $this->record->state     = $webhook->get_state();
+        $this->update();
+
+        if ($webhook->get_state() !== webhook::STATE_READ) {
+            return false;
+        }
+
+        \paygw_transfer\task\process_message::queue($this);
+        return true;
+    }
+
+    /**
      * Set this message as done.
      * @param  bool $done
      * @return void
@@ -122,7 +274,9 @@ class message {
     public function set_done(bool $done = true) {
         $this->record->done = (int)$done;
         if (!$done) {
+            // Nobody used it.
             $this->record->origin = null;
+            $this->record->receiverid = $this->record->chargerid = 0;
         }
     }
 
@@ -139,8 +293,12 @@ class message {
         if (!empty($subject)) {
             $this->subject = $subject;
         }
+        $wasdone = $this->is_done();
         $this->set_done();
         $this->update();
+        if (!$wasdone) {
+            \paygw_transfer\event\message_used::create_from_message($this)->trigger();
+        }
         sync::queue($this);
     }
 
@@ -155,6 +313,7 @@ class message {
         $this->origin  = $origin === '' ? null : $origin;
         $this->set_done();
         $this->update();
+        \paygw_transfer\event\message_used::create_from_message($this)->trigger();
     }
 
     /**
@@ -184,9 +343,11 @@ class message {
     public function delete(): bool {
         global $DB;
         require_capability('paygw/transfer:delete', \core\context\system::instance());
+        $event = \paygw_transfer\event\message_deleted::create_from_message($this);
         $done = $DB->delete_records(self::TABLE, ['id' => $this->id]);
 
         if ($done) {
+            $event->trigger();
             unset($this->record);
         }
 
@@ -208,16 +369,31 @@ class message {
         $record->timecreated = $record->timemodified = time();
         $record->subject     = '';
         $record->done        = 0;
+        $record->state       = $message->get_state();
+        $record->reference   = $message->get_reference() ?: null;
+        $record->accountid   = $message->get_accountid();
+        $record->timesent    = $message->get_time_sent();
 
-        $reference = webhook::extract_reference($record->message);
-        if ($reference === '') {
-            return new static($DB->insert_record(self::TABLE, $record));
-        }
+        $reference = $message->get_reference();
+        $key = $reference === '' ? 'same_' . md5($record->message) : "reference_$reference";
 
-        return self::with_lock("reference_$reference", function() use ($DB, $record, $reference) {
-            $same = $DB->get_records(self::TABLE, ['sender' => $record->sender, 'amount' => $record->amount], 'id', 'id, message');
+        return self::with_lock($key, function() use ($DB, $record, $reference) {
+            $fields = 'id, message, reference, timecreated, timesent';
+            [$where, $params] = self::get_same_sql((string)$record->sender, (float)$record->amount, $reference);
+            $same = $DB->get_records_select(self::TABLE, $where, $params, 'id DESC', $fields, 0, $reference === '' ? 50 : 0);
             foreach ($same as $old) {
-                if (webhook::extract_reference($old->message) === $reference) {
+                $oldreference = self::reference_of($old);
+                if ($reference !== '') {
+                    $duplicate = $oldreference === $reference;
+                } else {
+                    // An InstaPay message has no operation number, the forwarder sends it twice within seconds.
+                    $gap = ($record->timesent && $old->timesent)
+                        ? $record->timesent - $old->timesent
+                        : $record->timecreated - $old->timecreated;
+                    $duplicate = $old->message === $record->message && abs($gap) <= self::DUPLICATE_PERIOD;
+                }
+
+                if ($duplicate) {
                     return new static($old->id);
                 }
             }
@@ -231,15 +407,20 @@ class message {
      * It is up to the callback to mark the message as completed.
      * @param  int      $id
      * @param  callable $callback receives the message, only if it is not used before.
-     * @throws moodle_exception if the message is used before.
+     * @param  bool     $allowexpired only for the other sites, their transfer is already used.
+     * @throws moodle_exception if the message is used before or expired.
      * @return mixed the returned value of the callback.
      */
-    public static function use_once(int $id, callable $callback): mixed {
-        return self::with_lock("message_$id", function() use ($id, $callback) {
+    public static function use_once(int $id, callable $callback, bool $allowexpired = false): mixed {
+        return self::with_lock("message_$id", function() use ($id, $callback, $allowexpired) {
             $message = new static($id);
 
             if ($message->is_done()) {
                 throw new moodle_exception('usedbefore', 'paygw_transfer');
+            }
+
+            if (!$allowexpired && $message->is_expired()) {
+                throw new moodle_exception('messageexpired', 'paygw_transfer');
             }
 
             return $callback($message);
@@ -252,7 +433,7 @@ class message {
      * @param  callable $callback
      * @return mixed
      */
-    private static function with_lock(string $key, callable $callback): mixed {
+    public static function with_lock(string $key, callable $callback): mixed {
         $lock = lock_config::get_lock_factory('paygw_transfer')->get_lock($key, 30);
 
         if (!$lock) {
@@ -271,8 +452,9 @@ class message {
      * @param  float  $amount
      * @param  string $sender
      * @param  int    $day
-     * @param  bool   $undoneonly
+     * @param  bool   $undoneonly only the messages that are not used and not expired.
      * @param  bool   $idonly
+     * @param  ?int   $accountid only the messages that can pay to this account.
      * @return array
      */
     public static function get_message_records(
@@ -280,7 +462,8 @@ class message {
         ?string $sender = null,
         ?int $day = null,
         bool $undoneonly = true,
-        bool $idonly = false
+        bool $idonly = false,
+        ?int $accountid = null
     ) {
         global $DB;
 
@@ -288,7 +471,7 @@ class message {
         $params = [];
 
         if (!empty($day)) {
-            $where .= ' AND timecreated BETWEEN :timefrom AND :timeto';
+            $where .= ' AND COALESCE(timesent, timecreated) BETWEEN :timefrom AND :timeto';
             $params += [
                 'timefrom' => $day - 1,
                 'timeto'   => $day + DAYSECS + 1,
@@ -306,7 +489,14 @@ class message {
         }
 
         if ($undoneonly) {
-            $where .= ' AND done != 1';
+            [$usable, $usableparams] = self::get_usable_sql();
+            $where .= " AND $usable";
+            $params += $usableparams;
+        }
+
+        if ($accountid !== null) {
+            $where .= ' AND (accountid IS NULL OR accountid = :accountid)';
+            $params['accountid'] = $accountid;
         }
 
         return $DB->get_records_select(self::TABLE, $where, $params, '', $idonly ? 'id' : '*');
@@ -345,7 +535,9 @@ class message {
         $params = ['search' => $search];
 
         if ($doneonly) {
-            $where .= ' AND done != 1';
+            [$usable, $usableparams] = self::get_usable_sql();
+            $where .= " AND $usable";
+            $params += $usableparams;
         }
 
         $count    = $DB->count_records_select(self::TABLE, $where, $params);

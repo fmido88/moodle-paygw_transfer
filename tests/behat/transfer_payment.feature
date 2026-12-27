@@ -88,9 +88,10 @@ Feature: Pay for a course by a transfer to a mobile wallet or InstaPay
     And "1" unused transfer messages should exist
     And the transfer payer "student1" should not be enrolled in course "C1"
 
-  Scenario: After a wrong try the user has to wait, even with the right data
+  Scenario: After too many tries the user has to wait, even with the right data
     Given the following config values are set as admin:
       | limitbetween | 3600 | paygw_transfer |
+      | maxtries     | 1    | paygw_transfer |
     And the following transfer messages exist:
       | sender      | amount |
       | 01000000001 | 100    |
@@ -101,8 +102,12 @@ Feature: Pay for a course by a transfer to a mobile wallet or InstaPay
       | Sender number | 01000000001 |
       | Exact Amount  | 120         |
     And I press "Submit"
-    And I should see "No messages in with this data."
-    When I set the field "Exact Amount" to "100"
+    And I should see "We did not receive the message of this transfer yet."
+    And I am on the transfer pay page of "student1" for course "C1"
+    When I set the field "Gateway" to "Mobile Wallet"
+    And I set the following fields to these values:
+      | Sender number | 01000000001 |
+      | Exact Amount  | 100         |
     And I press "Submit"
     Then I should see "Cannot use this feature now"
     And "1" unused transfer messages should exist

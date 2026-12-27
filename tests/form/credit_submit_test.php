@@ -17,6 +17,7 @@
 namespace paygw_transfer\form;
 
 use context_course;
+use paygw_transfer\local\claims\claim;
 use paygw_transfer\local\messages\message;
 use paygw_transfer\local\order\order;
 use paygw_transfer\local\utils\utils;
@@ -52,6 +53,8 @@ final class credit_submit_test extends \advanced_testcase {
     public function setUp(): void {
         parent::setUp();
         $this->resetAfterTest(true);
+        // The notifications of a disabled plugin are not sent.
+        \core\plugininfo\paygw::enable_plugin('transfer', 1);
         $this->generator = $this->getDataGenerator()->get_plugin_generator('paygw_transfer');
         // Only the rate limit tests set a limit.
         set_config('limitbetween', 0, 'paygw_transfer');
@@ -234,15 +237,31 @@ final class credit_submit_test extends \advanced_testcase {
      */
     #[\PHPUnit\Framework\Attributes\DataProvider('both_senders_provider')]
     public function test_only_selected_gateway_sender_used(string $gateway, string $sender, string $address, bool $valid): void {
+        if ($valid && !class_exists(\enrol_wallet\local\wallet\balance_op::class)) {
+            $this->markTestSkipped('Needs enrol_wallet.');
+        }
+
         $time = time();
         $this->generator->create_message(100.0, '01012345678', $time);
         $this->generator->create_message(100.0, 'some.user', $time);
 
         $form = $this->submit(['gateway' => $gateway, 'sender' => $sender, 'address' => $address, 'amount' => '100'], $time);
 
-        $this->assertSame($valid, $form->is_validated());
-        if (!$valid) {
-            $this->assertSame(get_string('nomatchdata', 'paygw_transfer'), $this->get_error($form, 'amount'));
+        $this->assertTrue($form->is_validated());
+        $form->process();
+
+        $claims = claim::get_by_user($this->user->id);
+        if ($valid) {
+            $this->assertCount(0, $claims);
+            $used = array_filter(message::get_messages(100.0, null, null, false), fn($m) => $m->is_done());
+            $this->assertCount(1, $used);
+        } else {
+            // Nothing matches the sender of the selected gateway, the user waits for it.
+            $this->assertCount(1, $claims);
+            $claim = reset($claims);
+            $this->assertSame(claim::WAITING, $claim->status);
+            $this->assertSame($gateway === '1' ? $sender : $address, $claim->sender);
+            $this->assertCount(2, message::get_messages(100.0));
         }
     }
 
@@ -256,6 +275,8 @@ final class credit_submit_test extends \advanced_testcase {
             'with suffix' => ['some.user@instapay'],
             'mixed case suffix' => ['Some.User@InstaPay'],
             'spaces around' => ['  some.user  '],
+            'full domain' => ['some.user@instapay.com'],
+            'spaces and upper case domain' => ['SOME.USER @InstaPay '],
         ];
     }
 
@@ -276,28 +297,59 @@ final class credit_submit_test extends \advanced_testcase {
     }
 
     /**
-     * Wrong data records a try which blocks the next one, even with correct data, until the limit passes.
+     * Wrong data records a try, and after the allowed number the next one is blocked until the limit passes.
      */
-    public function test_wrong_data_blocks_next_try(): void {
+    public function test_wrong_data_blocks_after_max_tries(): void {
         global $DB;
         set_config('limitbetween', HOURSECS, 'paygw_transfer');
+        set_config('maxtries', 3, 'paygw_transfer');
         $time = time();
+        $this->generator->create_message(101.0, '01012345678', $time, true);
         $msgid = $this->generator->create_message(100.0, '01012345678', $time);
         $correct = ['gateway' => '1', 'sender' => '01012345678', 'amount' => '100'];
+        $used = ['gateway' => '1', 'sender' => '01012345678', 'amount' => '101'];
 
-        $wrong = $this->submit(['gateway' => '1', 'sender' => '01012345678', 'amount' => '101'], $time);
-        $this->assertNull($wrong->get_data());
-        $this->assertSame(get_string('nomatchdata', 'paygw_transfer'), $this->get_error($wrong, 'amount'));
-        $this->assertSame(1, $this->count_tries());
+        for ($i = 1; $i <= 3; $i++) {
+            $wrong = $this->submit($used, $time);
+            $this->assertNull($wrong->get_data());
+            $this->assertSame(get_string('usedbefore', 'paygw_transfer'), $this->get_error($wrong, 'amount'));
+            $this->assertSame($i, $this->count_tries());
+        }
 
         $blocked = $this->submit($correct, $time);
         $this->assertNull($blocked->get_data());
         $this->assertNotSame('', $this->get_error($blocked, 'submit'));
-        $this->assertSame(1, $this->count_tries());
+        $this->assertSame(3, $this->count_tries());
         $this->assertFalse((new message($msgid))->is_done());
 
-        $DB->set_field('paygw_transfer_tries', 'timecreated', time() - HOURSECS - 1, ['userid' => $this->user->id]);
+        // A try outside of the window is not counted.
+        $oldest = $DB->get_records('paygw_transfer_tries', ['userid' => $this->user->id], 'id', 'id', 0, 1);
+        $DB->set_field('paygw_transfer_tries', 'timecreated', time() - HOURSECS - 1, ['id' => key($oldest)]);
         $this->assertNotNull($this->submit($correct, $time)->get_data());
+    }
+
+    /**
+     * Without the setting a single wrong try blocks.
+     */
+    public function test_single_try_if_max_not_set(): void {
+        set_config('limitbetween', HOURSECS, 'paygw_transfer');
+        unset_config('maxtries', 'paygw_transfer');
+        $this->assertFalse(credit::is_blocked_try());
+
+        credit::add_try();
+
+        $this->assertIsString(credit::is_blocked_try());
+    }
+
+    /**
+     * Waiting for a message that is not received yet counts as a try.
+     */
+    public function test_waiting_counts_as_try(): void {
+        $form = $this->submit(['gateway' => '1', 'sender' => '01012345678', 'amount' => '100'], time());
+        $form->process();
+
+        $this->assertSame(1, $this->count_tries());
+        $this->assertCount(1, claim::get_by_user($this->user->id, [claim::WAITING]));
     }
 
     /**
@@ -333,6 +385,46 @@ final class credit_submit_test extends \advanced_testcase {
     }
 
     /**
+     * Paying an order tells that the transfer is used only once.
+     */
+    public function test_payment_used_event_once(): void {
+        $time = time();
+        $orderid = $this->generator->create_order();
+        $this->generator->create_message(250.0, '01012345678', $time);
+        $form = $this->submit(['gateway' => '1', 'sender' => '01012345678', 'amount' => '250'], $time, $orderid);
+
+        $sink = $this->redirectEvents();
+        $form->process();
+        $events = array_filter(
+            $sink->get_events(),
+            fn($event) => $event instanceof \paygw_transfer\event\message_used
+        );
+        $this->assertCount(1, $events);
+    }
+
+    /**
+     * A received transfer that another user is waiting for is not given to the first one who submits it.
+     */
+    public function test_transfer_asked_by_another_user_needs_review(): void {
+        global $DB;
+        $time = time();
+        $first = $this->getDataGenerator()->create_user();
+        $this->setUser($first);
+        $this->submit(['gateway' => '1', 'sender' => '01012345678', 'amount' => '100'], $time)->process();
+
+        // The message is received but the task that completes the claims did not run yet.
+        $msgid = $this->generator->create_message(100.0, '01012345678', $time);
+
+        $this->setUser($this->user);
+        $this->submit(['gateway' => '1', 'sender' => '01012345678', 'amount' => '100'], $time)->process();
+
+        $this->assertFalse((new message($msgid))->is_done());
+        $claim = $DB->get_record('paygw_transfer_claims', ['userid' => $this->user->id], '*', MUST_EXIST);
+        $this->assertSame('review', $claim->status);
+        $this->assertSame('disputed', $claim->reason);
+    }
+
+    /**
      * A transfer lower than the price does not pay the order.
      */
     public function test_payment_amount_too_low(): void {
@@ -350,7 +442,8 @@ final class credit_submit_test extends \advanced_testcase {
         $this->assertFalse((new order($orderid))->is_success());
         $this->assertFalse((new message($msgid))->is_done());
         $this->assertSame(0, $DB->count_records('payments'));
-        $this->assertSame(1, $this->count_tries());
+        // An insufficient amount is not a try.
+        $this->assertSame(0, $this->count_tries());
     }
 
     /**

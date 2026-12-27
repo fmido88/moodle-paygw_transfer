@@ -26,6 +26,6 @@ defined('MOODLE_INTERNAL') || die();
 
 $plugin->component = 'paygw_transfer';
 $plugin->release = '0.1.0';
-$plugin->version = 2026122601;
+$plugin->version = 2026122700;
 $plugin->requires = 2025041400;
 $plugin->maturity = MATURITY_ALPHA;

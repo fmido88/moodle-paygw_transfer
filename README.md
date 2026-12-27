@@ -1,33 +1,68 @@
-# Transfer to Mobile Wallet or InstaPay #
+# Transfer to Mobile Wallet or InstaPay (paygw_transfer)
 
-TO-DO Describe the plugin shortly here.
+A Moodle payment gateway for transfers to a mobile wallet or an InstaPay address. An SMS forwarder
+application on your phone sends the transfer messages to the site. The payer writes the sender, the
+amount and the day of the transfer, and the plugin delivers the order or tops up the wallet of
+`enrol_wallet`.
 
-TO-DO Provide more detailed description here.
+## Requirements
 
-## Installing via uploaded ZIP file ##
+- Moodle 5.0 or later.
+- The plugin `enrol_wallet`, to top up wallets.
+- Working cron, every minute.
+- A phone with an SMS forwarder application that can send a POST request.
 
-1. Log in to your Moodle site as an admin and go to _Site administration >
-   Plugins > Install plugins_.
-2. Upload the ZIP file with the plugin code. You should only be prompted to add
-   extra details if your plugin type is not automatically detected.
-3. Check the plugin validation report and finish the installation.
+## Setup
 
-## Installing manually ##
+1. Put the plugin in `payment/gateway/transfer` and complete the installation from
+   _Site administration > Notifications_.
+2. In the settings of the plugin set a long **secret key**. Without it, anyone who knows the address
+   can send a fake message.
+3. Write your **wallet numbers** and **InstaPay addresses**, for the whole site or for each payment
+   account in the gateway settings of that account.
+4. Enable the gateway for a payment account.
+5. In the forwarder application send each message to
+   `https://your.site/payment/gateway/transfer/webhook.php`.
 
-The plugin can be also installed by putting the contents of this directory to
+### Data sent by the forwarder
 
-    {your/moodle/dirroot}/payment/gateway/transfer
+Send it in the request body, as form fields or as JSON. Never in the URL, it is stored in logs.
 
-Afterwards, log in to your Moodle site as an admin and go to _Site administration >
-Notifications_ to complete the installation.
+| Field       | Required | Meaning |
+|-------------|----------|---------|
+| `message`   | yes      | The text of the SMS. |
+| `secret`    | yes, if it is set | The secret key. The `Authorization` header works too. |
+| `time`      | no       | When the SMS was sent: a date, or a timestamp in seconds or milliseconds. |
+| `accountid` | no       | The id of the only payment account that can use this message. |
 
-Alternatively, you can run
+A message with an unknown `accountid` is saved, but only the staff can use it.
 
-    $ php admin/cli/upgrade.php
+## How a transfer is used
 
-to complete the installation from the command line.
+- If the message is already received, the payer gets the item at once.
+- If not, the request waits and is completed when the message arrives. The payer sees it in
+  _My transfers_, and can cancel it or add a screenshot.
+- The staff decides in _Reports > Transfer requests_ when there is a doubt: more than one message
+  fits, two users ask for the same transfer, the sender is known for another user, another site used
+  the transfer, or the payer added a screenshot. The screenshot is deleted after the decision.
+- An unused transfer expires after 7 days. The period is in the settings. Only a user with the
+  capability `paygw/transfer:unexpire` can make it valid again. No role has it by default.
 
-## License ##
+## When the format of the messages changes
+
+Add a regular expression in _Formats of the messages_ in the settings, then use the link there to
+test a message and to read again those that could not be read. The built-in formats are always kept.
+
+## More than one site
+
+If several sites receive the same messages, a transfer used in one site is marked as used in the others.
+
+1. Install the same version in all of them.
+2. In each site enable web services and the REST protocol, and create a token for the service
+   `paygw_transfer_other_sites`. Its user needs `paygw/transfer:markdone` and `webservice/rest:use`.
+3. In each site write all the others in **Other sites**, one in each line: the address, a space, the token.
+
+## License
 
 2026 Mohammad Farouk <phun.for.physics@gmail.com>
 

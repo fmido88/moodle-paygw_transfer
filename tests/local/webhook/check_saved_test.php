@@ -16,6 +16,7 @@
 
 namespace paygw_transfer\local\webhook;
 
+use paygw_transfer\local\claims\claim;
 use paygw_transfer\local\messages\message;
 use paygw_transfer\local\order\order;
 use paygw_transfer_generator;
@@ -86,7 +87,7 @@ final class check_saved_test extends \advanced_testcase {
         $webhook = new webhook(testing::mock_vodafone_cash_message(250, '01012345678', temp: 'ar'));
         $message = $webhook->save();
 
-        $this->assertTrue($webhook->check_saved($message));
+        $this->assertTrue(webhook::check_saved($message));
 
         $this->assertTrue((new order($orderid))->is_success());
         $this->assertFalse((new order($otherorderid))->is_success());
@@ -94,6 +95,14 @@ final class check_saved_test extends \advanced_testcase {
         $this->assertTrue($message->is_done());
         $this->assertEquals($user->id, $message->receiverid);
         $this->assertSame(1, $DB->count_records('payments', ['userid' => $user->id]));
+        $this->assertSame(1, $DB->count_records('payments'));
+        $claims = claim::get_by_user($user->id);
+        $this->assertCount(1, $claims);
+        $this->assertSame(claim::COMPLETED, reset($claims)->status);
+        $this->assertEquals($message->id, reset($claims)->messageid);
+
+        // Asking again pays nothing more.
+        $this->assertFalse(webhook::check_saved($message));
         $this->assertSame(1, $DB->count_records('payments'));
     }
 
@@ -111,7 +120,7 @@ final class check_saved_test extends \advanced_testcase {
         $webhook = new webhook(testing::mock_vodafone_cash_message(250, '01012345678', temp: 'ar'));
         $message = $webhook->save();
 
-        $this->assertFalse($webhook->check_saved($message));
+        $this->assertFalse(webhook::check_saved($message));
 
         $this->assertFalse((new order($orderid))->is_success());
         $this->assertFalse((new order($otherorderid))->is_success());

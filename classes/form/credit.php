@@ -27,6 +27,7 @@ namespace paygw_transfer\form;
 use core\exception\coding_exception;
 use core\exception\moodle_exception;
 use core\url;
+use paygw_transfer\local\claims\claim;
 use paygw_transfer\local\messages\message;
 use paygw_transfer\local\order\order;
 use paygw_transfer\local\utils\utils;
@@ -77,18 +78,24 @@ class credit extends \moodleform {
         $mform = $this->_form;
 
         $this->usetype = $this->_customdata['type'] ?? self::PAYMENT;
+        if ($this->usetype === self::PAYMENT) {
+            $this->order = new order($this->_customdata['orderid']);
+        }
+        $accountid = $this->get_account_id();
+
+        $this->add_open_claims();
 
         $mform->addElement('select', 'gateway',  get_string('gateway', 'paygw_transfer'), utils::get_gateways_options());
 
         $mform->addElement('html', $OUTPUT->heading(get_string('pluginname', 'paygw_transfer'), 3));
         $mform->addElement('static', 'wallet_description',
                         get_string('wallet_description_label', 'paygw_transfer'),
-                        utils::get_wallet_description());
+                        utils::get_wallet_description($accountid));
         $mform->hideIf('wallet_description', 'gateway', 'neq', utils::GATEWAY_WALLET);
 
         $mform->addElement('static', 'instapay_description',
                         get_string('instapay_description_label', 'paygw_transfer'),
-                        utils::get_instapay_description());
+                        utils::get_instapay_description($accountid));
         $mform->hideIf('instapay_description', 'gateway', 'neq', utils::GATEWAY_INSTAPAY);
 
         $mform->addElement('text', 'sender', get_string('sendernumber', 'paygw_transfer'), ['id' => 'vc_sendernumber']);
@@ -137,7 +144,6 @@ class credit extends \moodleform {
                 $mform->setDefault('return', qualified_me());
                 break;
             case self::PAYMENT:
-                $this->order = new order($this->_customdata['orderid']);
                 $mform->addElement('hidden', 'orderid');
                 $mform->setType('orderid', PARAM_INT);
                 $mform->setDefault('orderid', $this->order->get_id());
@@ -149,6 +155,29 @@ class credit extends \moodleform {
         $mform->addElement('submit', 'submit', get_string('submit'));
 
         $this->set_display_vertical();
+    }
+
+    /**
+     * Get the payment account that receives the transfer.
+     * @return int 0 if the wallet has no account.
+     */
+    protected function get_account_id(): int {
+        return isset($this->order) ? $this->order->get_account_id() : claim::get_wallet_account_id();
+    }
+
+    /**
+     * Tell the user about the transfers that wait for their messages.
+     * @return void
+     */
+    protected function add_open_claims(): void {
+        global $OUTPUT, $USER;
+        $url = new url('/payment/gateway/transfer/transfers.php');
+        $link = \core\output\html_writer::link($url, get_string('mytransfers', 'paygw_transfer'));
+        $count = \count(claim::get_by_user($USER->id, claim::OPEN));
+        $html = $count
+            ? $OUTPUT->notification(get_string('claimsopen', 'paygw_transfer', $count) . ' ' . $link, 'info', false)
+            : \core\output\html_writer::div($link, 'mb-3');
+        $this->_form->addElement('html', $html);
     }
 
     /**
@@ -208,10 +237,23 @@ class credit extends \moodleform {
             return ['submit' => get_string('orderalreadypaid', 'paygw_transfer')];
         }
 
-        $valid = static::validate_data($data);
+        if ($order = $this->get_order()) {
+            $cost = $order->get_cost();
+            if ($data['amount'] < $cost - 1) {
+                $a = ['amount' => $data['amount'], 'cost' => $cost];
+                return ['amount' => get_string('insufficentamount', 'paygw_transfer', $a)];
+            }
+        }
+
+        $valid = $this->validate_data($data);
         if ($valid !== true) {
-            // Wrong data, the user has to wait before the next try to prevent guessing.
+            // Wrong data, the tries are limited to prevent guessing.
             static::add_try();
+        } else if (\count($this->get_usable_records($data)) !== 1 || $this->is_disputed((object)$data)) {
+            $valid = $this->validate_claim($data);
+        }
+
+        if ($valid !== true) {
             $errors['sender'] =
             $errors['address'] =
             $errors['amount'] =
@@ -221,45 +263,84 @@ class credit extends \moodleform {
     }
 
     /**
-     * Validate that the submitted data existed in the messages stored.
+     * Validate that the submitted data does not belong to a transfer that cannot be used.
+     * If there is no message with this data yet it is valid too, the user will wait for it.
      * @param array|stdClass $data
      * @return true|string true if valid or error string.
      */
     public function validate_data(array|stdClass $data): true|string {
-        $records = static::get_message_records($data);
-        if (empty($records)) {
-            if (static::get_message_records($data, false)) {
+        if ($this->get_usable_records($data)) {
+            return true;
+        }
+
+        $error = '';
+        foreach (static::get_message_records($data, false) as $record) {
+            $message = new message($record->id);
+            if ($message->is_done()) {
                 return get_string('usedbefore', 'paygw_transfer');
             }
-            return get_string('nomatchdata', 'paygw_transfer'); // No match.
-        } else if (\count($records) > 1) {
-            return get_string('multiplemsgs', 'paygw_transfer'); // Multiple transactions with the same data.
-        } else {
-            if ($order = $this->get_order()) {
-                $cost = $order->get_cost();
-                if ($data['amount'] < $cost - 1) {
-                    $a = ['amount' => $data['amount'], 'cost' => $cost];
-                    return get_string('insufficentamount', 'paygw_transfer', $a);
-                }
+            $error = $message->is_expired() ? 'messageexpired' : 'otheraccount';
+        }
+        if ($error !== '') {
+            return get_string($error, 'paygw_transfer');
+        }
+
+        $expiry = message::get_expiry();
+        if ($expiry && (int)((object)$data)->day < time() - $expiry - DAYSECS) {
+            // Too old to wait for it.
+            return get_string('nomatchdata', 'paygw_transfer');
+        }
+
+        return true;
+    }
+
+    /**
+     * Check that the user can wait for one more message.
+     * @param array|stdClass $data
+     * @return true|string true if valid or error string.
+     */
+    protected function validate_claim(array|stdClass $data): true|string {
+        global $USER;
+        if (isguestuser()) {
+            return get_string('noguest', 'error');
+        }
+
+        $data = (object)$data;
+        $claims = claim::get_by_user($USER->id, claim::OPEN);
+        foreach ($claims as $claim) {
+            if ($claim->sender === static::get_clean_sender($data) && abs($claim->amount - (float)$data->amount) < 0.01
+                    && (int)$claim->day === (int)$data->day && (int)$claim->orderid === (int)$this->get_order()?->get_id()) {
+                return get_string('claimexists', 'paygw_transfer');
             }
         }
-        return true;
+
+        return \count($claims) < claim::MAX_OPEN ? true : get_string('claimstoomany', 'paygw_transfer', claim::MAX_OPEN);
+    }
+
+    /**
+     * Get the messages that can pay with this data.
+     * @param array|stdClass $data
+     * @return array
+     */
+    protected function get_usable_records(array|stdClass $data): array {
+        return static::get_message_records($data, true, $this->get_account_id());
     }
 
     /**
      * Get the messages records that matches the submitted data.
      * @param array|stdClass $data
-     * @param bool $undoneonly only the transfers that are not used yet.
+     * @param bool $undoneonly only the transfers that are not used and not expired.
+     * @param int|null $accountid only the transfers that can pay to this account.
      * @return array
      */
-    public static function get_message_records(array|stdClass $data, bool $undoneonly = true) {
+    public static function get_message_records(array|stdClass $data, bool $undoneonly = true, ?int $accountid = null) {
         $data = (object)$data;
         $sender = static::get_clean_sender($data);
         if ($sender === '') {
             // Never search without a sender, this may find the transfer of another user.
             return [];
         }
-        return message::get_message_records($data->amount, $sender, $data->day, $undoneonly);
+        return message::get_message_records($data->amount, $sender, $data->day, $undoneonly, accountid: $accountid);
     }
 
     /**
@@ -288,10 +369,20 @@ class credit extends \moodleform {
             return false;
         }
 
-        $lasttry = $DB->get_records('paygw_transfer_tries', ['userid' => $USER->id], 'id DESC, timecreated DESC', '*', 0, 1);
+        $max = max(1, (int)(get_config('paygw_transfer', 'maxtries') ?: 1));
+        $tries = $DB->get_records_select(
+            'paygw_transfer_tries',
+            'userid = :userid AND timecreated > :from',
+            ['userid' => $USER->id, 'from' => time() - $limit],
+            'timecreated DESC, id DESC',
+            '*',
+            0,
+            $max
+        );
 
-        if (!empty($lasttry)) {
-            $try = array_pop($lasttry);
+        if (\count($tries) >= $max) {
+            // Wait until the oldest one of them is not counted.
+            $try = end($tries);
             if (time() - $try->timecreated < $limit) {
                 $remain = $limit + $try->timecreated - time();
                 $hours = (int)($remain / HOURSECS);
@@ -311,7 +402,9 @@ class credit extends \moodleform {
     public static function add_try() {
         global $DB, $USER;
         // First clean old tries.
-        $DB->delete_records('paygw_transfer_tries', ['userid' => $USER->id]);
+        $limit = (int)get_config('paygw_transfer', 'limitbetween');
+        $DB->delete_records_select('paygw_transfer_tries', 'userid = :userid AND timecreated <= :time',
+                                   ['userid' => $USER->id, 'time' => time() - $limit]);
         $DB->insert_record('paygw_transfer_tries', ['userid' => $USER->id, 'timecreated' => time()]);
     }
 
@@ -325,25 +418,85 @@ class credit extends \moodleform {
         if (!$data = $this->get_data()) {
             return;
         }
-        $records = static::get_message_records($data);
+        $records = $this->get_usable_records($data);
 
-        if (empty($records)) {
-            // Used by another request after the validation of the form.
-            throw new moodle_exception('usedbefore', 'paygw_transfer');
+        if (\count($records) !== 1) {
+            $this->process_claim($data, $records ? 'multiple' : '');
+            return;
+        }
+        if ($this->is_disputed($data)) {
+            // Another user is waiting for the same transfer, the staff decides.
+            $this->process_claim($data, 'disputed');
+            return;
         }
 
         // A transfer pays once, even if it is submitted from two devices at the same time.
         $messageid = array_pop($records)->id;
         [$msg, $redirect] = message::use_once($messageid, function(message $message) use ($data, $USER) {
             $result = $this->use_message($message, $data);
+            // Paying the order has changed it already.
+            $message->reload();
             $message->completed(subject: "Added by " . fullname($USER));
             return $result;
         });
 
         $message = new message($messageid);
         static::save_sender($message->sender);
+
+        // The user may have asked for the same transfer before its message came.
+        $same = ['sender' => $message->sender, 'amount' => $message->get_amount(), 'day' => $data->day];
+        claim::cancel_all(claim::get_by_user($USER->id, [claim::WAITING, claim::REVIEW], $same));
+        if ($order = $this->get_order()) {
+            claim::cancel_for_order($order->get_id());
+        }
+
         if (!PHPUNIT_TEST) {
             redirect($redirect, $msg, null, 'success');
+        }
+    }
+
+    /**
+     * If another user asked for the same transfer and is not answered yet.
+     * @param stdClass $data the submitted data.
+     * @return bool
+     */
+    private function is_disputed(stdClass $data): bool {
+        global $USER;
+        return claim::is_asked_by_others(static::get_clean_sender($data), (float)$data->amount, (int)$USER->id);
+    }
+
+    /**
+     * Save the data to be completed when the message comes, or to be reviewed.
+     * @param stdClass $data the submitted data.
+     * @param string $reason why it needs a review, empty to wait for the message.
+     * @return void
+     */
+    private function process_claim(stdClass $data, string $reason): void {
+        global $USER;
+        if ($reason === '' && ($valid = $this->validate_data($data)) !== true) {
+            // Used by another request after the validation of the form.
+            throw new moodle_exception('usedbefore', 'paygw_transfer', '', null, $valid);
+        }
+
+        // Counted as a try, this is a way of guessing too.
+        static::add_try();
+        $claim = claim::create((object)[
+            'userid'   => $USER->id,
+            'type'     => $this->usetype,
+            'orderid'  => $this->get_order()?->get_id(),
+            'category' => $data->category ?? 0,
+            'gateway'  => $data->gateway,
+            'sender'   => static::get_clean_sender($data),
+            'amount'   => $data->amount,
+            'day'      => $data->day,
+        ], $reason);
+
+        // The message may have come after the first search.
+        $claim->process();
+
+        if (!PHPUNIT_TEST) {
+            $msg = get_string("claimsaved_{$claim->status}", 'paygw_transfer');
+            redirect(new url('/payment/gateway/transfer/transfers.php'), $msg, null, 'info');
         }
     }
 

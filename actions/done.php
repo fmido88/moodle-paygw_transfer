@@ -49,7 +49,7 @@ if ($form->is_cancelled()) {
 
 if ($data = $form->get_data()) {
     if (!empty($data->messageid)) {
-        $form->order->pay_with_message($data->messageid);
+        $form->order->pay_with_message($data->messageid, true);
     } else {
         $form->order->payment_complete();
     }

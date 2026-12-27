@@ -275,7 +275,13 @@ class integration_test extends advanced_testcase {
 
         // Test search returns multiple if amount matches.
         // Create another message with same amount but different sender.
-        $sms = testing::mock_vodafone_cash_message(100.00, '01033333333', 'Another', secret: 'searchtest');
+        $sms = testing::mock_vodafone_cash_message(
+            100.00,
+            '01033333333',
+            'Another',
+            reference: '018146640999',
+            secret: 'searchtest'
+        );
         $webhook = new webhook($sms);
         $another = $webhook->save();
 
@@ -377,17 +383,20 @@ class integration_test extends advanced_testcase {
     }
 
     /**
-     * A wrong try blocks the user until the limit passes.
+     * The allowed number of wrong tries blocks the user until the limit passes.
      */
     public function test_credit_rate_limiting(): void {
         global $DB, $USER;
         set_config('limitbetween', HOURSECS, 'paygw_transfer');
+        set_config('maxtries', 3, 'paygw_transfer');
         $this->assertFalse(credit::is_blocked_try());
 
         credit::add_try();
         credit::add_try();
+        $this->assertFalse(credit::is_blocked_try());
+        credit::add_try();
         $this->assertIsString(credit::is_blocked_try());
-        $this->assertSame(1, $DB->count_records('paygw_transfer_tries', ['userid' => $USER->id]));
+        $this->assertSame(3, $DB->count_records('paygw_transfer_tries', ['userid' => $USER->id]));
 
         // Another user is not blocked.
         $admin = $USER;
@@ -399,6 +408,9 @@ class integration_test extends advanced_testcase {
         $this->assertFalse(credit::is_blocked_try());
 
         credit::add_try();
+        credit::add_try();
+        credit::add_try();
+        $this->assertIsString(credit::is_blocked_try());
         set_config('limitbetween', 0, 'paygw_transfer');
         $this->assertFalse(credit::is_blocked_try());
     }

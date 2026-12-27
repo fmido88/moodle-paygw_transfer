@@ -145,4 +145,55 @@ final class pay_with_message_test extends \advanced_testcase {
 
         $this->assertEquals([$unpaid], array_keys($orders));
     }
+
+    /**
+     * A transfer sent to another account is refused for the payer and for the staff.
+     */
+    public function test_other_account_refused(): void {
+        global $DB;
+        $msgid = $this->generator->create_message(250.0);
+        $orderid = $this->generator->create_order();
+        $account = (new order($orderid))->get_account_id();
+        $DB->set_field(message::TABLE, 'accountid', $account + 1, ['id' => $msgid]);
+
+        foreach ([false, true] as $staff) {
+            try {
+                (new order($orderid))->pay_with_message($msgid, $staff);
+                $this->fail('A transfer of another account must be refused.');
+            } catch (moodle_exception $e) {
+                $this->assertSame('otheraccount', $e->errorcode);
+            }
+        }
+
+        $this->assertFalse((new message($msgid))->is_done());
+        $this->assertFalse((new order($orderid))->is_success());
+        $this->assertSame(0, $DB->count_records('payments'));
+
+        $DB->set_field(message::TABLE, 'accountid', $account, ['id' => $msgid]);
+        (new order($orderid))->pay_with_message($msgid);
+        $this->assertTrue((new order($orderid))->is_success());
+    }
+
+    /**
+     * A transfer sent with an unknown account is only for the staff.
+     */
+    public function test_unknown_account_for_staff_only(): void {
+        global $DB;
+        $msgid = $this->generator->create_message(250.0);
+        $orderid = $this->generator->create_order();
+        $DB->set_field(message::TABLE, 'accountid', -1, ['id' => $msgid]);
+
+        try {
+            (new order($orderid))->pay_with_message($msgid);
+            $this->fail('A payer must not use it.');
+        } catch (moodle_exception $e) {
+            $this->assertSame('otheraccount', $e->errorcode);
+        }
+        $this->assertFalse((new message($msgid))->is_done());
+
+        (new order($orderid))->pay_with_message($msgid, true);
+
+        $this->assertTrue((new order($orderid))->is_success());
+        $this->assertTrue((new message($msgid))->is_done());
+    }
 }

@@ -25,6 +25,7 @@
 // phpcs:disable moodle.Files.RequireLogin.Missing
 use paygw_transfer\local\webhook\params;
 use paygw_transfer\local\webhook\webhook;
+use paygw_transfer\task\process_message;
 
 require_once(__DIR__.'/../../../config.php');
 // Cannot call require_login() here as it is a server callback page.
@@ -33,7 +34,13 @@ try {
     // The message forwarded by sms forwarder application.
     $params = new params();
     $webhook = new webhook($params->get_message());
-    $webhook->save();
+    $webhook->set_accountid($params->get_accountid());
+    $webhook->set_time_sent($params->get_time_sent());
+    $message = $webhook->save();
+    set_config('lastreceived', time(), 'paygw_transfer');
+
+    // Not here, the forwarder must not send the message again if a delivery fails.
+    process_message::queue($message);
 
     webhook::set_response_code(200);
     PHPUNIT_TEST || die;

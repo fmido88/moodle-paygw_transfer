@@ -39,6 +39,10 @@ function paygw_transfer_pluginfile($course, $cm, $context, $filearea, $args, $fo
         send_file_not_found();
     }
 
+    if ($filearea === \paygw_transfer\local\claims\claim::FILEAREA) {
+        paygw_transfer_send_proof($context, $args, $options);
+    }
+
     if (!in_array($filearea, ['walletnumbers', 'instapayaddresses'])) {
         send_file_not_found();
     }
@@ -56,4 +60,70 @@ function paygw_transfer_pluginfile($course, $cm, $context, $filearea, $args, $fo
     }
 
     send_stored_file($file);
+}
+
+/**
+ * Serve the screenshot of a transfer request, only to its owner and the staff.
+ * @param core\context\system $context
+ * @param array $args the claim id then the file path.
+ * @param array $options
+ * @return never
+ */
+function paygw_transfer_send_proof($context, array $args, array $options = []) {
+    global $USER;
+
+    require_login(null, false);
+
+    $itemid = (int)array_shift($args);
+    $filename = array_pop($args);
+    $filepath = $args ? '/' . implode('/', $args) . '/' : '/';
+
+    try {
+        $claim = new \paygw_transfer\local\claims\claim($itemid);
+    } catch (dml_missing_record_exception $e) {
+        send_file_not_found();
+    }
+
+    if (isguestuser() || !$claim->can_view((int)$USER->id)) {
+        send_file_not_found();
+    }
+
+    $file = get_file_storage()->get_file(
+        $context->id,
+        'paygw_transfer',
+        \paygw_transfer\local\claims\claim::FILEAREA,
+        $itemid,
+        $filepath,
+        $filename
+    );
+    if (!$file || $file->is_directory()) {
+        send_file_not_found();
+    }
+
+    // Never cached by proxies, and only a real image is shown in the browser.
+    $options['cacheability'] = 'private';
+    send_stored_file($file, 0, 0, !$file->is_valid_image(), $options);
+    die;
+}
+
+/**
+ * Add a link to the transfers of the user in their own profile.
+ * @param core_user\output\myprofile\tree $tree
+ * @param stdClass $user
+ * @param bool $iscurrentuser
+ * @param ?stdClass $course
+ * @return void
+ */
+function paygw_transfer_myprofile_navigation(\core_user\output\myprofile\tree $tree, $user, $iscurrentuser, $course) {
+    if (!$iscurrentuser || !isloggedin() || isguestuser()) {
+        return;
+    }
+
+    $tree->add_node(new \core_user\output\myprofile\node(
+        'miscellaneous',
+        'paygw_transfer_transfers',
+        get_string('mytransfers', 'paygw_transfer'),
+        null,
+        new \core\url('/payment/gateway/transfer/transfers.php')
+    ));
 }

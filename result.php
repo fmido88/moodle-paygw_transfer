@@ -64,6 +64,11 @@ if ($process instanceof moodle_url) {
 
 echo $OUTPUT->header();
 
+if (has_capability('paygw/transfer:markdone', $context)) {
+    $claimsurl = new moodle_url('/payment/gateway/transfer/claims.php');
+    echo $OUTPUT->single_button($claimsurl, get_string('claims', 'paygw_transfer'), 'get');
+}
+
 echo utils::get_messages_table();
 
 $errors = optional_param_array('errors', '', PARAM_RAW);

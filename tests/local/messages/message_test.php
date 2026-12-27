@@ -341,5 +341,39 @@ class message_test extends advanced_testcase {
             $this->assertEquals($sender, reset($results)->sender);
         }
     }
+
+    /**
+     * A message without an account fits any, one with an account fits only its own.
+     */
+    public function test_fits_account(): void {
+        global $DB;
+        $id = $this->generator->create_message();
+        $this->assertTrue((new message($id))->fits_account(5));
+
+        $DB->set_field(message::TABLE, 'accountid', 5, ['id' => $id]);
+        $this->assertTrue((new message($id))->fits_account(5));
+        $this->assertFalse((new message($id))->fits_account(6));
+        $this->assertFalse((new message($id))->fits_account(6, true));
+        $this->assertCount(1, message::get_message_records(accountid: 5));
+        $this->assertCount(0, message::get_message_records(accountid: 6));
+
+        $DB->set_field(message::TABLE, 'accountid', -1, ['id' => $id]);
+        $this->assertFalse((new message($id))->fits_account(5));
+        $this->assertTrue((new message($id))->fits_account(5, true));
+    }
+
+    /**
+     * The day of a message is the day at which it is sent, if known.
+     */
+    public function test_day_uses_sent_time(): void {
+        global $DB;
+        $id = $this->generator->create_message(100.0, '01011111111');
+        $sent = time() - 3 * DAYSECS;
+        $DB->set_field(message::TABLE, 'timesent', $sent, ['id' => $id]);
+
+        $this->assertCount(1, message::get_message_records(100.0, '01011111111', usergetmidnight($sent)));
+        $this->assertCount(0, message::get_message_records(100.0, '01011111111', usergetmidnight(time())));
+        $this->assertSame($sent, (new message($id))->get_time());
+    }
 }
 

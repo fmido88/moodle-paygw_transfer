@@ -79,9 +79,8 @@ class utils {
     public static function clean_instapay_account(string $account): string {
         $account = core_text::strtolower($account);
 
-        if (strpos($account, '@instapay') !== false) {
-            $account = core_text::substr($account, 0, core_text::strlen($account) - 9);
-        }
+        // The user may write the whole address, with spaces or with a domain such as @instapay.com.
+        $account = preg_replace('/\s*@\s*instapay.*$/su', '', trim($account)) ?? $account;
 
         if (empty($account)) {
             return '';
@@ -130,11 +129,30 @@ class utils {
     }
 
     /**
+     * Get the numbers or addresses that receive the transfers of a payment account.
+     * @param string $config walletnumbers or instapayaddresses
+     * @param int $accountid
+     * @return string formatted text, those of the whole site if the account has not its own.
+     */
+    private static function get_receivers(string $config, int $accountid): string {
+        if ($accountid && $account = \core_payment\account::get_record(['id' => $accountid])) {
+            $gateway = $account->get_gateways()['transfer'] ?? null;
+            $text = trim((string)($gateway?->get_configuration()[$config] ?? ''));
+            if ($text !== '') {
+                return format_text($text, FORMAT_PLAIN, ['context' => \core\context\system::instance()]);
+            }
+        }
+
+        return (string)admin_setting_confightmleditorwithimages::get_formatted_text($config);
+    }
+
+    /**
      * Get formatted description to how transfer by wallet.
+     * @param int $accountid the payment account that receives the transfer.
      * @return string
      */
-    public static function get_wallet_description() {
-        $numbers = admin_setting_confightmleditorwithimages::get_formatted_text('walletnumbers');
+    public static function get_wallet_description(int $accountid = 0) {
+        $numbers = self::get_receivers('walletnumbers', $accountid);
 
         if (empty($numbers)) {
             $numbers = '';
@@ -145,10 +163,11 @@ class utils {
 
     /**
      * Get formatted description to how to transfer by instapay.
+     * @param int $accountid the payment account that receives the transfer.
      * @return string
      */
-    public static function get_instapay_description() {
-        $addresses = admin_setting_confightmleditorwithimages::get_formatted_text('instapayaddresses');
+    public static function get_instapay_description(int $accountid = 0) {
+        $addresses = self::get_receivers('instapayaddresses', $accountid);
 
         if (empty($addresses)) {
             $addresses = '';

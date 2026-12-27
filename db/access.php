@@ -54,4 +54,11 @@ $capabilities = [
             'manager' => CAP_ALLOW,
         ],
     ],
+    // No role has it by default, the site administrator gives it to whom can use an expired transfer.
+    'paygw/transfer:unexpire' => [
+        'riskbitmask' => RISK_DATALOSS,
+        'captype' => 'write',
+        'contextlevel' => CONTEXT_SYSTEM,
+        'archetypes' => [],
+    ],
 ];

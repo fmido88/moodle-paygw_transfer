@@ -20,13 +20,16 @@ use core\lang_string;
 use core_reportbuilder\local\filters\boolean_select;
 use core_reportbuilder\local\filters\date;
 use core_reportbuilder\local\filters\number;
+use core_reportbuilder\local\filters\select;
 use core_reportbuilder\local\filters\text;
 use core_reportbuilder\local\filters\user;
+use core_reportbuilder\local\helpers\database;
 use core_reportbuilder\local\helpers\format;
 use core_reportbuilder\local\report\column;
 use core_reportbuilder\local\report\filter;
 use core_user;
 use paygw_transfer\local\messages\message as msg;
+use paygw_transfer\local\webhook\webhook;
 
 /**
  * Class message.
@@ -56,7 +59,119 @@ class message extends \core_reportbuilder\local\entities\base {
             $this->add_filter($this->get_filter_for_field($field));
         }
 
+        $this->add_account_field();
+        $this->add_state_field();
+        $this->add_expired_field();
+
         return $this;
+    }
+
+    /**
+     * Add the column and the filter of the only payment account that can use the message.
+     * @return void
+     */
+    protected function add_account_field(): void {
+        global $DB;
+        $options = [webhook::ACCOUNT_UNKNOWN => get_string('unknownaccount', 'paygw_transfer')];
+        foreach ($DB->get_records_menu('payment_accounts', [], 'name', 'id, name') as $id => $name) {
+            $options[$id] = format_string($name, true, ['escape' => false]);
+        }
+        $title = new lang_string('accountid', 'paygw_transfer');
+
+        $this->add_column(
+            (new column('accountid', $title, $this->get_entity_name()))
+                ->add_joins($this->get_joins())
+                ->add_field($this->db_field_name('accountid'))
+                ->set_type(column::TYPE_INTEGER)
+                ->set_is_sortable(true)
+                ->add_callback(function ($value) use ($options): string {
+                    // Empty for any account, a deleted account is unknown too.
+                    if ($value === null || $value === '') {
+                        return '';
+                    }
+                    return s($options[(int)$value] ?? $options[webhook::ACCOUNT_UNKNOWN]);
+                })
+        );
+
+        $filter = new filter(
+            select::class,
+            'accountid',
+            $title,
+            $this->get_entity_name(),
+            $this->db_field_name('accountid')
+        );
+        $this->add_filter($filter->add_joins($this->get_joins())->set_options($options));
+    }
+
+    /**
+     * Add the column and the filter of the result of reading the message.
+     * @return void
+     */
+    protected function add_state_field(): void {
+        $options = [
+            webhook::STATE_READ   => get_string('state_read', 'paygw_transfer'),
+            webhook::STATE_UNREAD => get_string('state_unread', 'paygw_transfer'),
+            webhook::STATE_OTHER  => get_string('state_other', 'paygw_transfer'),
+        ];
+        $title = new lang_string('messagestate', 'paygw_transfer');
+
+        $this->add_column(
+            (new column('state', $title, $this->get_entity_name()))
+                ->add_joins($this->get_joins())
+                ->add_field($this->db_field_name('state'))
+                ->set_type(column::TYPE_INTEGER)
+                ->set_is_sortable(true)
+                ->add_callback(fn($value): string => $value === null ? '' : ($options[(int)$value] ?? ''))
+        );
+
+        $filter = new filter(select::class, 'state', $title, $this->get_entity_name(), $this->db_field_name('state'));
+        $this->add_filter($filter->add_joins($this->get_joins())->set_options($options));
+    }
+
+    /**
+     * Add the column and the filter that tell if the message is expired.
+     * @return void
+     */
+    protected function add_expired_field(): void {
+        $title = new lang_string('expired', 'paygw_transfer');
+
+        [$sql, $params] = $this->expired_sql();
+        $this->add_column(
+            (new column('expired', $title, $this->get_entity_name()))
+                ->add_joins($this->get_joins())
+                ->add_field($sql, 'expired', $params)
+                ->set_type(column::TYPE_BOOLEAN)
+                ->set_is_sortable(true)
+                ->add_callback([format::class, 'boolean_as_text'])
+        );
+
+        // Other parameter names, the column and the filter may be in the same query.
+        [$sql, $params] = $this->expired_sql();
+        $filter = new filter(boolean_select::class, 'expired', $title, $this->get_entity_name(), $sql, $params);
+        $this->add_filter($filter->add_joins($this->get_joins()));
+    }
+
+    /**
+     * The SQL that is 1 for an expired message and 0 for any other, the same as message::is_expired().
+     * @return array{0: string, 1: array}
+     */
+    protected function expired_sql(): array {
+        $expiry = msg::get_expiry();
+        if (!$expiry) {
+            return ['0', []];
+        }
+
+        $alias = $this->get_table_alias(msg::TABLE);
+        $created = database::generate_param_name();
+        $renewed = database::generate_param_name();
+        $cutoff = time() - $expiry;
+
+        $sql = "CASE WHEN COALESCE({$alias}.done, 0) = 0
+                      AND {$alias}.timecreated < :{$created}
+                      AND COALESCE({$alias}.timerenewed, 0) < :{$renewed}
+                     THEN 1 ELSE 0 END";
+
+        return [$sql, [$created => $cutoff, $renewed => $cutoff]];
     }
 
     /**

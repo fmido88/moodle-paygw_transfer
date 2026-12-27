@@ -117,6 +117,9 @@ class form {
             $id = optional_param('messageid', 0, PARAM_INT);
 
             $errors = $form->validation($data, []);
+            if (!empty($id) && (new message($id))->is_expired()) {
+                $errors['done'] = get_string('messageexpired', 'paygw_transfer');
+            }
 
             if (!empty($errors)) {
                 $params = ['errors' => $errors];
@@ -139,6 +142,13 @@ class form {
             // Check if there action for marking some of the messages as done.
             $dones = explode(',', $submitdata->done);
             $subject = "Marked done by " . fullname($USER);
+            foreach (array_filter($dones) as $id) {
+                if ((new message((int)$id))->is_expired()) {
+                    // Before marking or charging anything.
+                    $baseurl->remove_all_params();
+                    return new url($baseurl, ['errors[0]' => get_string('messageexpired', 'paygw_transfer')]);
+                }
+            }
             if (!empty($dones) && !empty($submitdata->submit)) {
                 foreach ($dones as $id) {
                     $message = new message($id);

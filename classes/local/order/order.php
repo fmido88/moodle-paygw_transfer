@@ -95,11 +95,16 @@ class order extends base {
     /**
      * Pay this order with a transfer. If the order is already paid, the transfer stays unused.
      * @param int $messageid
-     * @throws moodle_exception if the transfer is used before or the order is already paid.
+     * @param bool $staff a member of the staff can use a message sent with an unknown payment account.
+     * @throws moodle_exception if the transfer is used before, expired or for another account, or the order is already paid.
      * @return void
      */
-    public function pay_with_message(int $messageid): void {
-        message::use_once($messageid, function(message $message) {
+    public function pay_with_message(int $messageid, bool $staff = false): void {
+        message::use_once($messageid, function(message $message) use ($staff) {
+            if (!$message->fits_account($this->get_account_id(), $staff)) {
+                throw new moodle_exception('otheraccount', 'paygw_transfer');
+            }
+
             $old = $this->get_messageid();
             $this->set_messageid($message->id, false);
 

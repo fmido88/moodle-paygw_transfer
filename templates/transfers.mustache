@@ -1,0 +1,139 @@
+{{!
+    This file is part of Moodle - http://moodle.org/
+
+    Moodle is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    Moodle is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
+}}
+{{!
+    @template paygw_transfer/transfers
+
+    The transfer requests and the completed transfers of the current user.
+
+    Classes required for JS:
+    * none
+
+    Data attributes required for JS:
+    * none
+
+    Example context (json):
+    {
+        "hasclaims": true,
+        "claims": [
+            {
+                "date": "1/01/26, 10:00",
+                "amount": "100.00",
+                "sender": "01000000000",
+                "gateway": "Mobile Wallet",
+                "item": "Course 1",
+                "itemurl": "https://example.com/course/view.php?id=2",
+                "status": "Under review",
+                "badge": "text-bg-warning",
+                "reason": "",
+                "proofurl": "",
+                "editable": true,
+                "proofadd": "https://example.com/claim.php?id=1",
+                "cancel": "https://example.com/transfers.php?cancel=1"
+            }
+        ],
+        "hastransfers": true,
+        "transfers": [
+            {"date": "1/01/26, 10:00", "amount": "100.00", "sender": "01000000000"}
+        ],
+        "pagingbar": ""
+    }
+}}
+<section class="paygw_transfer-claims mb-5">
+    <h3>{{#str}} yourclaims, paygw_transfer {{/str}}</h3>
+    {{#hasclaims}}
+    <div class="table-responsive">
+        <table class="table table-striped">
+            <thead>
+                <tr>
+                    <th scope="col">{{#str}} date {{/str}}</th>
+                    <th scope="col">{{#str}} amount, paygw_transfer {{/str}}</th>
+                    <th scope="col">{{#str}} sender, paygw_transfer {{/str}}</th>
+                    <th scope="col">{{#str}} gateway, paygw_transfer {{/str}}</th>
+                    <th scope="col">{{#str}} claimfor, paygw_transfer {{/str}}</th>
+                    <th scope="col">{{#str}} status, paygw_transfer {{/str}}</th>
+                    <th scope="col">{{#str}} actions {{/str}}</th>
+                </tr>
+            </thead>
+            <tbody>
+                {{#claims}}
+                <tr>
+                    <td>{{date}}</td>
+                    <td>{{amount}}</td>
+                    <td><bdi>{{sender}}</bdi></td>
+                    <td>{{gateway}}</td>
+                    <td>{{#itemurl}}<a href="{{itemurl}}">{{item}}</a>{{/itemurl}}{{^itemurl}}{{item}}{{/itemurl}}</td>
+                    <td>
+                        <span class="badge {{badge}}">{{status}}</span>
+                        {{#reason}}<div class="small mt-1">{{reason}}</div>{{/reason}}
+                    </td>
+                    <td>
+                        {{#proofurl}}
+                        <div>
+                            <a href="{{proofurl}}" target="_blank" rel="noopener">
+                                {{#str}} proofattached, paygw_transfer {{/str}}
+                            </a>
+                        </div>
+                        {{/proofurl}}
+                        {{#editable}}
+                        <a class="btn btn-sm btn-secondary mb-1" href="{{proofadd}}">
+                            {{#proofurl}}{{#str}} replaceproof, paygw_transfer {{/str}}{{/proofurl}}
+                            {{^proofurl}}{{#str}} addproof, paygw_transfer {{/str}}{{/proofurl}}
+                        </a>
+                        <a class="btn btn-sm btn-outline-danger mb-1" href="{{cancel}}">
+                            {{#str}} cancelclaim, paygw_transfer {{/str}}
+                        </a>
+                        {{/editable}}
+                    </td>
+                </tr>
+                {{/claims}}
+            </tbody>
+        </table>
+    </div>
+    {{/hasclaims}}
+    {{^hasclaims}}
+    <p class="alert alert-info">{{#str}} noclaims, paygw_transfer {{/str}}</p>
+    {{/hasclaims}}
+</section>
+<section class="paygw_transfer-completed">
+    <h3>{{#str}} completedtransfers, paygw_transfer {{/str}}</h3>
+    {{#hastransfers}}
+    <div class="table-responsive">
+        <table class="table table-striped">
+            <thead>
+                <tr>
+                    <th scope="col">{{#str}} date {{/str}}</th>
+                    <th scope="col">{{#str}} amount, paygw_transfer {{/str}}</th>
+                    <th scope="col">{{#str}} sender, paygw_transfer {{/str}}</th>
+                </tr>
+            </thead>
+            <tbody>
+                {{#transfers}}
+                <tr>
+                    <td>{{date}}</td>
+                    <td>{{amount}}</td>
+                    <td><bdi>{{sender}}</bdi></td>
+                </tr>
+                {{/transfers}}
+            </tbody>
+        </table>
+    </div>
+    {{/hastransfers}}
+    {{^hastransfers}}
+    <p class="alert alert-info">{{#str}} notransfers, paygw_transfer {{/str}}</p>
+    {{/hastransfers}}
+    {{{pagingbar}}}
+</section>

@@ -21,7 +21,6 @@ use core\task\manager;
 use core_text;
 use curl;
 use paygw_transfer\local\messages\message;
-use paygw_transfer\local\webhook\webhook;
 use paygw_transfer\task\sync_message;
 
 /**
@@ -102,17 +101,52 @@ class sync {
         foreach (array_keys(self::get_sites()) as $url) {
             $task = new sync_message();
             $task->set_component('paygw_transfer');
-            $task->set_custom_data([
-                'site'        => $url,
-                'messageid'   => (int)$message->id,
-                'sender'      => (string)$message->sender,
-                'amount'      => $message->get_amount(),
-                'reference'   => webhook::extract_reference($message->message),
-                'timecreated' => (int)$message->timecreated,
-            ]);
+            $task->set_custom_data(self::get_data($url, $message));
             // The message may be marked more than one time in the same request.
             manager::queue_adhoc_task($task, true);
         }
+    }
+
+    /**
+     * The data of a used message to be sent to another site.
+     * @param string $url
+     * @param message $message
+     * @return \stdClass
+     */
+    private static function get_data(string $url, message $message): \stdClass {
+        return (object)[
+            'site'        => $url,
+            'messageid'   => (int)$message->id,
+            'sender'      => (string)$message->sender,
+            'amount'      => $message->get_amount(),
+            'reference'   => $message->get_reference(),
+            'timecreated' => $message->get_time(),
+        ];
+    }
+
+    /**
+     * Tell the other sites now and check that none of them used the same transfer before.
+     * The message must be already marked as used here, without holding its lock: if two sites do that
+     * at the same time at least one of them knows about the other.
+     * A site that does not answer does not stop the payment, the task queued before tells it later.
+     * @param message $message
+     * @return string[] the sites that used it before.
+     */
+    public static function get_sites_used(message $message): array {
+        $used = [];
+        foreach (self::get_sites() as $url => $token) {
+            try {
+                $status = self::send($url, $token, self::get_data($url, $message), sync_message::get_subject($message));
+            } catch (moodle_exception $e) {
+                mtrace($e->getMessage());
+                continue;
+            }
+            if ($status === self::USEDBEFORE) {
+                $used[] = $url;
+            }
+        }
+
+        return $used;
     }
 
     /**
@@ -191,11 +225,14 @@ class sync {
             return self::DONE;
         }
 
-        $records = $DB->get_records(message::TABLE, ['sender' => $sender, 'amount' => $amount], 'id', 'id, message, done, timecreated');
+        [$where, $params] = message::get_same_sql($sender, $amount, $reference);
+        $records = $DB->get_records_select(message::TABLE, $where, $params, 'id',
+                                    'id, message, reference, done, timecreated, timesent');
+        $gettime = fn($record) => (int)($record->timesent ?: $record->timecreated);
         if ($reference !== '') {
-            $records = array_filter($records, fn($record) => webhook::extract_reference($record->message) === $reference);
+            $records = array_filter($records, fn($record) => message::reference_of($record) === $reference);
         } else {
-            $records = array_filter($records, fn($record) => $record->timecreated >= $timefrom && $record->timecreated <= $timeto);
+            $records = array_filter($records, fn($record) => $gettime($record) >= $timefrom && $gettime($record) <= $timeto);
         }
 
         if (!$records) {
@@ -204,14 +241,14 @@ class sync {
 
         // The nearest in time is the same transfer.
         $time = ($timefrom + $timeto) / 2;
-        usort($records, fn($a, $b) => abs($a->timecreated - $time) <=> abs($b->timecreated - $time) ?: $a->id <=> $b->id);
+        usort($records, fn($a, $b) => abs($gettime($a) - $time) <=> abs($gettime($b) - $time) ?: $a->id <=> $b->id);
 
         foreach ($records as $record) {
             if ($record->done) {
                 continue;
             }
             try {
-                message::use_once($record->id, fn(message $message) => $message->used_in_other_site($subject, $origin));
+                message::use_once($record->id, fn(message $message) => $message->used_in_other_site($subject, $origin), true);
                 return self::DONE;
             } catch (moodle_exception $e) {
                 if ($e->errorcode !== 'usedbefore') {

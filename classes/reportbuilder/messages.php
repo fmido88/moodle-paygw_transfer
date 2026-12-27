@@ -31,6 +31,7 @@ use paygw_transfer\form\filter;
 use paygw_transfer\local\messages\message;
 use paygw_transfer\local\order\order;
 use paygw_transfer\local\utils\utils;
+use paygw_transfer\local\webhook\webhook;
 use paygw_transfer\reportbuilder\local\entities\message as message_entity;
 use stdClass;
 use user_filter_date;
@@ -55,7 +56,8 @@ class messages extends system_report {
         $messageentity = new message_entity();
         $messagealias  = $messageentity->get_table_alias(message::TABLE);
         $this->set_main_table(message::TABLE, $messagealias);
-        $this->add_base_fields("{$messagealias}.id, {$messagealias}.done");
+        $this->add_base_fields("{$messagealias}.id, {$messagealias}.done, {$messagealias}.state");
+        $this->add_base_fields("{$messagealias}.timecreated, {$messagealias}.timerenewed");
 
         $this->add_entity($messageentity);
         $msgname = $messageentity->get_entity_name();
@@ -97,7 +99,7 @@ class messages extends system_report {
         $this->add_filter($entityuser2->get_filter('userselect')->set_header(new lang_string('charger', 'paygw_transfer')));
 
         $this->set_checkbox_toggleall(function (stdClass $row) {
-            if (!empty($row->done)) {
+            if (!empty($row->done) || $this->is_expired_row($row)) {
                 return null;
             }
 
@@ -137,6 +139,18 @@ class messages extends system_report {
             new lang_string('deletemessage', $component)
         );
         $action->add_callback(fn() => has_capability('paygw/transfer:delete', $this->get_context()));
+        $this->add_action($action);
+
+        $action = new action(
+            new url('/payment/gateway/transfer/actions/unexpire.php', ['id' => ':id']),
+            new pix_icon('i/reload', get_string('unexpire', $component)),
+            [],
+            false,
+            new lang_string('unexpire', $component)
+        );
+        $action->add_callback(function ($row) {
+            return $this->is_expired_row($row) && has_capability('paygw/transfer:unexpire', $this->get_context());
+        });
         $this->add_action($action);
 
         $PAGE->set_context(null);
@@ -183,5 +197,30 @@ class messages extends system_report {
             ];
         }
         user_filter_manager::set($reportid, $filtervalues);
+    }
+
+    #[\Override()]
+    public function get_row_class(stdClass $row): string {
+        if ($this->is_expired_row($row)) {
+            return 'table-secondary';
+        }
+        if (empty($row->done) && (int)$row->state === webhook::STATE_UNREAD) {
+            return 'table-warning';
+        }
+        return '';
+    }
+
+    /**
+     * The same as message::is_expired() from the base fields, without a query for each row.
+     * @param stdClass $row
+     * @return bool
+     */
+    private function is_expired_row(stdClass $row): bool {
+        $expiry = message::get_expiry();
+        if (!$expiry || !empty($row->done)) {
+            return false;
+        }
+
+        return max((int)$row->timecreated, (int)$row->timerenewed) < time() - $expiry;
     }
 }

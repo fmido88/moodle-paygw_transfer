@@ -103,13 +103,41 @@ class params {
     }
 
     /**
-     * Get the time at which the message is sent.
-     * @return int|null
+     * Get the time at which the message is sent. The forwarder may send a date, or a timestamp in seconds or milliseconds.
+     * @return int|null null if it is missing or cannot be right.
      */
     public function get_time_sent(): ?int {
         $data = $this->get_post_data();
-        $time = $data['time'] ?? $data['timesent'] ?? '';
-        return strtotime($time) ?: null;
+        $value = trim($data['time'] ?? $data['timesent'] ?? $data['sentStamp'] ?? '');
+
+        if (preg_match('/^\d{13}$/', $value)) {
+            $time = intdiv((int)$value, 1000);
+        } else if (preg_match('/^\d{10}$/', $value)) {
+            $time = (int)$value;
+        } else {
+            $time = $value === '' ? 0 : (int)strtotime($value);
+        }
+
+        // The clock of the phone may be a little ahead. A very old time is more likely a wrong format.
+        $now = time();
+        if ($time > $now + 5 * MINSECS || $time < $now - 30 * DAYSECS) {
+            return null;
+        }
+
+        return min($time, $now);
+    }
+
+    /**
+     * Get the payment account that this message belongs to.
+     * @return int|null null if it is not sent, ACCOUNT_UNKNOWN if it is not a number.
+     */
+    public function get_accountid(): ?int {
+        $value = trim($this->get_post_data()['accountid'] ?? '');
+        if ($value === '') {
+            return null;
+        }
+
+        return preg_match('/^[1-9]\d{0,9}$/', $value) ? (int)$value : webhook::ACCOUNT_UNKNOWN;
     }
 
     /**

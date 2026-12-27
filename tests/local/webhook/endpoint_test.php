@@ -103,15 +103,77 @@ final class endpoint_test extends \advanced_testcase {
     }
 
     /**
-     * InstaPay messages have no reference number, two same ones are two transfers.
+     * InstaPay messages have no reference number, the same one within seconds is the same transfer.
      */
     public function test_repeated_instapay_message(): void {
+        global $DB;
         $sms = testing::mock_instapay_message(100, 'some.user');
 
         testing::mock_receiving_message($sms);
         testing::mock_receiving_message($sms);
+        $this->assertSame(1, $this->count_messages());
 
+        // Received long after the first one, so it is another transfer.
+        $DB->set_field(message::TABLE, 'timecreated', time() - 30, []);
+        testing::mock_receiving_message($sms);
         $this->assertSame(2, $this->count_messages());
+    }
+
+    /**
+     * The time between two same InstaPay messages and the number of stored rows.
+     * @return array
+     */
+    public static function sent_gap_provider(): array {
+        return [
+            'same second' => [0, 1],
+            'ten seconds' => [10, 1],
+            'eleven seconds' => [11, 2],
+        ];
+    }
+
+    /**
+     * When the sent times are known they are compared.
+     *
+     * @dataProvider sent_gap_provider
+     * @param int $gap
+     * @param int $rows
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('sent_gap_provider')]
+    public function test_instapay_sent_times(int $gap, int $rows): void {
+        global $DB;
+        $time = time() - HOURSECS;
+        $save = function (int $sent): message {
+            $webhook = new webhook(testing::mock_instapay_message(100, 'some.user'));
+            $webhook->set_time_sent($sent);
+            return $webhook->save();
+        };
+
+        $save($time);
+        // The time of receiving does not matter here.
+        $DB->set_field(message::TABLE, 'timecreated', time() - MINSECS, []);
+        $save($time + $gap);
+
+        $this->assertSame($rows, $this->count_messages());
+    }
+
+    /**
+     * The payment account and the time sent with a message are stored.
+     */
+    public function test_accountid_and_time_stored(): void {
+        global $DB;
+        $account = $this->getDataGenerator()->get_plugin_generator('core_payment')->create_payment_account();
+        $id = (int)$account->get('id');
+        $time = time() - HOURSECS;
+
+        testing::mock_receiving_message($this->wallet_sms('111111111111'), ['accountid' => (string)$id, 'time' => (string)$time]);
+        testing::mock_receiving_message($this->wallet_sms('222222222222'), ['accountid' => (string)($id + 100)]);
+
+        $first = $DB->get_record(message::TABLE, ['reference' => '111111111111'], '*', MUST_EXIST);
+        $this->assertEquals($id, $first->accountid);
+        $this->assertEquals($time, $first->timesent);
+        $second = $DB->get_record(message::TABLE, ['reference' => '222222222222'], '*', MUST_EXIST);
+        $this->assertEquals(webhook::ACCOUNT_UNKNOWN, $second->accountid);
+        $this->assertNull($second->timesent);
     }
 
     /**
