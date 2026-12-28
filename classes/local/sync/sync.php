@@ -138,7 +138,10 @@ class sync {
             try {
                 $status = self::send($url, $token, self::get_data($url, $message), sync_message::get_subject($message));
             } catch (moodle_exception $e) {
-                mtrace($e->getMessage());
+                // A user may be waiting for the page, the task queued before shows the same error.
+                if (CLI_SCRIPT) {
+                    mtrace($e->getMessage());
+                }
                 continue;
             }
             if ($status === self::USEDBEFORE) {

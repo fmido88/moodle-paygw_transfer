@@ -58,6 +58,12 @@ final class claim_test extends \advanced_testcase {
     protected \phpunit_message_sink $sink;
 
     /**
+     * The amounts that were written by a credit which failed later.
+     * @var float[]
+     */
+    protected static array $written = [];
+
+    /**
      * Set up.
      */
     public function setUp(): void {
@@ -84,6 +90,7 @@ final class claim_test extends \advanced_testcase {
      */
     public function tearDown(): void {
         $_POST = [];
+        \core\event\manager::phpunit_reset();
         parent::tearDown();
     }
 
@@ -838,29 +845,55 @@ final class claim_test extends \advanced_testcase {
     }
 
     /**
-     * A wallet that cannot be topped up keeps its balance, and the staff checks the claim.
+     * A wallet top-up that fails after writing the money is fully cancelled, and the staff checks the claim.
      */
     public function test_failed_wallet_delivery(): void {
         global $DB;
         $this->require_wallet();
-        $this->get_balance();
-        // Too big to be changed by the amount of this transfer, so the credit fails.
-        $conditions = ['userid' => $this->user->id, 'catid' => 0];
-        $DB->set_field('enrol_wallet_balance', 'refundable', '10000000000000000000', $conditions);
-        $before = $DB->get_record('enrol_wallet_balance', $conditions, 'refundable, nonrefundable', MUST_EXIST);
+        $wallet = new \enrol_wallet\local\wallet\balance_op($this->user->id);
+        $wallet->credit(50);
+        $before = $this->get_balance();
+        $credits = $this->count_credits();
         $claim = $this->create_claim(null, 200);
         $this->generator->create_message(200.0, self::SENDER);
+
+        // The money is taken back just after it is added, so the delivery finds the same balance and fails.
+        self::$written = [];
+        \core\event\manager::phpunit_replace_observers([[
+            'eventname' => '\\enrol_wallet\\event\\transactions_triggered',
+            'callback'  => [self::class, 'take_back'],
+        ]]);
 
         $claim->process();
 
         $this->assertDebuggingCalled();
+        // It was really written before the failure.
+        $this->assertSame([200.0], self::$written);
         $claim = $this->fresh($claim);
         $this->assertSame(claim::REVIEW, $claim->status);
         $this->assertSame('failed', $claim->reason);
-        $this->assertEquals($before, $DB->get_record('enrol_wallet_balance', $conditions, 'refundable, nonrefundable'));
-        $this->assertSame(0, $this->count_credits());
+        $this->assertEquals($before, $this->get_balance());
+        $this->assertSame($credits, $this->count_credits());
+        $this->assertSame(0, $DB->count_records('enrol_wallet_transactions', ['userid' => $this->user->id, 'type' => 'debit']));
 
+        // It is never repeated by itself.
         $claim->process();
-        $this->assertSame(0, $this->count_credits());
+        $this->assertSame([200.0], self::$written);
+        $this->assertSame($credits, $this->count_credits());
+    }
+
+    /**
+     * Take back the money of a credit, used as an event observer.
+     * @param \core\event\base $event
+     */
+    public static function take_back(\core\event\base $event): void {
+        global $DB;
+        if ($event->other['type'] !== 'credit') {
+            return;
+        }
+        if ($DB->record_exists('enrol_wallet_transactions', ['id' => $event->objectid])) {
+            self::$written[] = (float)$event->other['amount'];
+        }
+        (new \enrol_wallet\local\wallet\balance_op($event->relateduserid))->debit((float)$event->other['amount']);
     }
 }

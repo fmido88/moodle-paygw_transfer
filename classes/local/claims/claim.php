@@ -239,7 +239,7 @@ class claim {
             'id, receiverid, chargerid'
         );
         foreach ($receivers as $receiver) {
-            // A member of the staff who only marks a message as used is stored as its receiver too.
+            // Before, a member of the staff who only marked a message as used was stored as its receiver too.
             if ($receiver->receiverid != $receiver->chargerid
                     || !has_capability('paygw/transfer:markdone', system::instance(), $receiver->receiverid)) {
                 return true;
@@ -432,11 +432,34 @@ class claim {
             return $waiting ? $this->find_and_reserve() : false;
         });
 
-        if (!$reserved) {
-            // Only the request that reserved the message delivers. If it stops in the middle see recover().
-            return;
+        // Only the request that reserved the message delivers. If it stops in the middle see recover().
+        if ($reserved) {
+            $this->deliver_reserved();
         }
+    }
 
+    /**
+     * Complete this new claim with a message that is already checked, after asking the other sites.
+     * @param int $messageid
+     * @throws moodle_exception if the message is used before, then there is no claim.
+     * @return void
+     */
+    public function process_with_message(int $messageid): void {
+        global $DB;
+        try {
+            $this->with_lock(fn() => $this->reserve($messageid, false));
+        } catch (moodle_exception $e) {
+            $DB->delete_records(self::TABLE, ['id' => $this->record->id, 'status' => self::WAITING]);
+            throw $e;
+        }
+        $this->deliver_reserved();
+    }
+
+    /**
+     * Ask the other sites about the reserved message, then deliver if none of them used it.
+     * @return void
+     */
+    private function deliver_reserved(): void {
         // Without any lock, two sites that ask each other must not wait for each other.
         $sites = sync::get_sites_used(new message((int)$this->record->messageid));
         $this->with_lock(function() use ($sites) {

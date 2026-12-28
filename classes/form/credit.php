@@ -30,6 +30,7 @@ use core\url;
 use paygw_transfer\local\claims\claim;
 use paygw_transfer\local\messages\message;
 use paygw_transfer\local\order\order;
+use paygw_transfer\local\sync\sync;
 use paygw_transfer\local\utils\utils;
 use paygw_transfer\local\webhook\webhook;
 use stdClass;
@@ -432,6 +433,12 @@ class credit extends \moodleform {
 
         // A transfer pays once, even if it is submitted from two devices at the same time.
         $messageid = array_pop($records)->id;
+        if (sync::get_sites()) {
+            // It may be used in another site that did not tell this one yet.
+            $this->process_with_sites($data, (int)$messageid);
+            return;
+        }
+
         [$msg, $redirect] = message::use_once($messageid, function(message $message) use ($data, $USER) {
             $result = $this->use_message($message, $data);
             // Paying the order has changed it already.
@@ -443,16 +450,69 @@ class credit extends \moodleform {
         $message = new message($messageid);
         static::save_sender($message->sender);
 
-        // The user may have asked for the same transfer before its message came.
+        $this->cancel_same_claims($message, $data);
+
+        if (!PHPUNIT_TEST) {
+            redirect($redirect, $msg, null, 'success');
+        }
+    }
+
+    /**
+     * Cancel what the user asked for before the message came.
+     * @param message $message the used message.
+     * @param stdClass $data the submitted data.
+     * @return void
+     */
+    private function cancel_same_claims(message $message, stdClass $data): void {
+        global $USER;
         $same = ['sender' => $message->sender, 'amount' => $message->get_amount(), 'day' => $data->day];
         claim::cancel_all(claim::get_by_user($USER->id, [claim::WAITING, claim::REVIEW], $same));
         if ($order = $this->get_order()) {
             claim::cancel_for_order($order->get_id());
         }
+    }
+
+    /**
+     * Use a message after asking the other sites, so the same transfer does not pay in two of them.
+     * @param stdClass $data the submitted data.
+     * @param int $messageid
+     * @return void
+     */
+    private function process_with_sites(stdClass $data, int $messageid): void {
+        $claim = $this->create_claim($data);
+        $claim->process_with_message($messageid);
+
+        $redirect = new url('/payment/gateway/transfer/transfers.php');
+        $type = 'info';
+        if ($claim->status === claim::COMPLETED) {
+            $this->cancel_same_claims(new message($messageid), $data);
+            $redirect = $this->get_order()?->get_redirect_url() ?? new url($data->return);
+            $type = 'success';
+        }
 
         if (!PHPUNIT_TEST) {
-            redirect($redirect, $msg, null, 'success');
+            redirect($redirect, get_string("claimsaved_{$claim->status}", 'paygw_transfer'), null, $type);
         }
+    }
+
+    /**
+     * Save the submitted data as a claim.
+     * @param stdClass $data
+     * @param string $reason why it needs a review, empty to wait for the message.
+     * @return claim
+     */
+    private function create_claim(stdClass $data, string $reason = ''): claim {
+        global $USER;
+        return claim::create((object)[
+            'userid'   => $USER->id,
+            'type'     => $this->usetype,
+            'orderid'  => $this->get_order()?->get_id(),
+            'category' => $data->category ?? 0,
+            'gateway'  => $data->gateway,
+            'sender'   => static::get_clean_sender($data),
+            'amount'   => $data->amount,
+            'day'      => $data->day,
+        ], $reason);
     }
 
     /**
@@ -472,7 +532,6 @@ class credit extends \moodleform {
      * @return void
      */
     private function process_claim(stdClass $data, string $reason): void {
-        global $USER;
         if ($reason === '' && ($valid = $this->validate_data($data)) !== true) {
             // Used by another request after the validation of the form.
             throw new moodle_exception('usedbefore', 'paygw_transfer', '', null, $valid);
@@ -480,16 +539,7 @@ class credit extends \moodleform {
 
         // Counted as a try, this is a way of guessing too.
         static::add_try();
-        $claim = claim::create((object)[
-            'userid'   => $USER->id,
-            'type'     => $this->usetype,
-            'orderid'  => $this->get_order()?->get_id(),
-            'category' => $data->category ?? 0,
-            'gateway'  => $data->gateway,
-            'sender'   => static::get_clean_sender($data),
-            'amount'   => $data->amount,
-            'day'      => $data->day,
-        ], $reason);
+        $claim = $this->create_claim($data, $reason);
 
         // The message may have come after the first search.
         $claim->process();

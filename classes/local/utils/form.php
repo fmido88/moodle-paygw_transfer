@@ -152,7 +152,7 @@ class form {
             if (!empty($dones) && !empty($submitdata->submit)) {
                 foreach ($dones as $id) {
                     $message = new message($id);
-                    $message->completed(0, 0, $subject);
+                    $message->marked_by_staff($subject);
                 }
             }
 

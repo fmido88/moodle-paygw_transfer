@@ -76,6 +76,12 @@ function xmldb_paygw_transfer_upgrade($oldversion = 0) {
     if ($oldversion < 2026122700) {
         $table = new xmldb_table('paygw_transfer_messages');
 
+        // The index exists already if this step was interrupted before, and it prevents changing the field.
+        $index = new xmldb_index('sender-amount', XMLDB_INDEX_NOTUNIQUE, ['sender', 'amount']);
+        if ($dbman->index_exists($table, $index)) {
+            $dbman->drop_index($table, $index);
+        }
+
         // Long InstaPay addresses.
         $dbman->change_field_precision($table, new xmldb_field('sender', XMLDB_TYPE_CHAR, '100', null, null, null, null, 'amount'));
         $dbman->change_field_precision(
@@ -96,7 +102,6 @@ function xmldb_paygw_transfer_upgrade($oldversion = 0) {
             }
         }
 
-        $index = new xmldb_index('sender-amount', XMLDB_INDEX_NOTUNIQUE, ['sender', 'amount']);
         if (!$dbman->index_exists($table, $index)) {
             $dbman->add_index($table, $index);
         }

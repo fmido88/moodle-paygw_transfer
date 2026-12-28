@@ -277,4 +277,48 @@ final class expiry_test extends \advanced_testcase {
         $this->assertFalse((new message($id))->is_done());
         $this->assertSame(0, $DB->count_records('enrol_wallet_transactions', ['userid' => $student->id]));
     }
+
+    /**
+     * Marking many messages as done from the charging page does not make the staff their receiver.
+     */
+    public function test_bulk_mark_done_has_no_receiver(): void {
+        global $DB, $PAGE, $USER;
+        if (!class_exists(\enrol_wallet\form\charger_form::class)) {
+            $this->markTestSkipped('Needs enrol_wallet.');
+        }
+
+        $time = time();
+        $ids = [
+            $this->generator->create_message(100.0, '01011111111', $time),
+            $this->generator->create_message(200.0, '01022222222', $time),
+        ];
+        $receiver = $this->getDataGenerator()->create_user();
+        $used = $this->generator->create_message(300.0, '01033333333', $time, true);
+        $DB->set_field(message::TABLE, 'receiverid', $receiver->id, ['id' => $used]);
+        $this->setAdminUser();
+        $url = new \core\url('/payment/gateway/transfer/result.php');
+        $PAGE->set_url($url);
+
+        \enrol_wallet\form\charger_form::mock_submit([
+            'done'     => implode(',', [...$ids, $used]),
+            'op'       => 'credit',
+            'value'    => '10',
+            'reason'   => 'Trial',
+            'userlist' => (string)$receiver->id,
+            'category' => '0',
+            'submit'   => 'submit',
+        ]);
+        form::process_charges_form(new \enrol_wallet\form\charger_form(null, ['paygw_transfer' => true], 'post'), $url);
+
+        foreach ($ids as $id) {
+            $message = new message($id);
+            $this->assertTrue($message->is_done());
+            $this->assertEquals(0, $message->receiverid);
+            $this->assertEquals($USER->id, $message->chargerid);
+        }
+        // Many messages are only marked, nobody is charged.
+        $this->assertSame(0, $DB->count_records('enrol_wallet_transactions', ['userid' => $receiver->id]));
+        // The receiver of a used message is kept.
+        $this->assertEquals($receiver->id, (new message($used))->receiverid);
+    }
 }

@@ -47,6 +47,8 @@ function paygw_transfer_migrate() {
  */
 function paygw_transfer_fill_references() {
     global $DB;
+    // Saving thousands of messages one by one takes minutes on a slow disk.
+    $transaction = $DB->start_delegated_transaction();
     $records = $DB->get_recordset_select('paygw_transfer_messages', 'reference IS NULL', null, 'id', 'id, message');
     foreach ($records as $record) {
         if (preg_match('/(?:رقم العملية|\bRef(?:erence)?(?:\s+number)?)\s*:?\s*(\d{6,64})/iu', $record->message, $matches)) {
@@ -54,4 +56,5 @@ function paygw_transfer_fill_references() {
         }
     }
     $records->close();
+    $transaction->allow_commit();
 }

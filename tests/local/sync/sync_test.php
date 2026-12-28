@@ -63,6 +63,8 @@ final class sync_test extends \advanced_testcase {
         parent::setUp();
         require_once($CFG->libdir . '/filelib.php');
         $this->resetAfterTest(true);
+        // The notifications of a disabled plugin are not sent.
+        \core\plugininfo\paygw::enable_plugin('transfer', 1);
         $this->generator = $this->getDataGenerator()->get_plugin_generator('paygw_transfer');
         set_config('limitbetween', 0, 'paygw_transfer');
     }
@@ -220,6 +222,9 @@ final class sync_test extends \advanced_testcase {
         ]);
         $form = new credit(null, ['type' => credit::PAYMENT, 'orderid' => $orderid]);
         $this->assertNotNull($form->get_data());
+        // The answers of the two sites, asked before paying.
+        \curl::mock_response('{"status":"done"}');
+        \curl::mock_response('{"status":"done"}');
         $form->process();
 
         $this->assertTrue((new order($orderid))->is_success());
@@ -251,6 +256,9 @@ final class sync_test extends \advanced_testcase {
         ]);
         $form = new credit(null, ['type' => credit::WALLET]);
         $this->assertNotNull($form->get_data());
+        // The answers of the two sites, asked before paying.
+        \curl::mock_response('{"status":"done"}');
+        \curl::mock_response('{"status":"done"}');
         $form->process();
 
         $this->assertTrue((new message($id))->is_done());

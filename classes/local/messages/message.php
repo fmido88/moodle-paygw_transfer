@@ -303,6 +303,28 @@ class message {
     }
 
     /**
+     * Mark this message as used by a member of the staff without knowing its receiver.
+     * @param string $subject
+     * @return void
+     */
+    public function marked_by_staff(string $subject): void {
+        global $USER;
+        $wasdone = $this->is_done();
+        if (!$wasdone) {
+            // The receiver of a used message is kept.
+            $this->receiverid = 0;
+        }
+        $this->chargerid = $USER->id;
+        $this->subject   = $subject;
+        $this->set_done();
+        $this->update();
+        if (!$wasdone) {
+            \paygw_transfer\event\message_used::create_from_message($this)->trigger();
+        }
+        sync::queue($this);
+    }
+
+    /**
      * Mark this message as used by another site, the other sites are not told again.
      * @param  string $subject
      * @param  string $origin the identifier of the message in that site.

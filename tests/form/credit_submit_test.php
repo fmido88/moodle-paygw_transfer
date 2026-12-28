@@ -518,4 +518,52 @@ final class credit_submit_test extends \advanced_testcase {
 
         $this->assertSame(0, $DB->count_records(webhook::SAVED_TABLE));
     }
+
+    /**
+     * Answers of another site.
+     * @return array the response, the status of the claim, the balance and the output.
+     */
+    public static function other_site_provider(): array {
+        return [
+            'not used there'  => ['{"status":"done"}', claim::COMPLETED, 100],
+            'not received there' => ['{"status":"notfound"}', claim::COMPLETED, 100],
+            'used there before'  => ['{"status":"usedbefore"}', claim::REVIEW, 0],
+            'no answer'          => ['', claim::COMPLETED, 100],
+        ];
+    }
+
+    /**
+     * The other sites are asked before a received transfer pays, not only told later.
+     *
+     * @dataProvider other_site_provider
+     * @param string $response
+     * @param string $status
+     * @param int $balance
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('other_site_provider')]
+    public function test_received_transfer_asks_other_sites(string $response, string $status, int $balance): void {
+        if (!class_exists(\enrol_wallet\local\wallet\balance_op::class)) {
+            $this->markTestSkipped('Needs enrol_wallet.');
+        }
+        $time = time();
+        $msgid = $this->generator->create_message(100.0, '01012345678', $time);
+        set_config('othersites', 'https://a.example.com abc123', 'paygw_transfer');
+        \curl::mock_response($response);
+        if ($response === '') {
+            $this->expectOutputRegex('/a\.example\.com/');
+        }
+
+        $this->submit(['gateway' => '1', 'sender' => '01012345678', 'amount' => '100'], $time)->process();
+
+        $claims = claim::get_by_user($this->user->id);
+        $this->assertCount(1, $claims);
+        $claim = reset($claims);
+        $this->assertSame($status, $claim->status);
+        $this->assertSame($status === claim::REVIEW ? 'othersite' : null, $claim->reason);
+        $this->assertEquals($msgid, $claim->messageid);
+        $this->assertTrue((new message($msgid))->is_done());
+        $this->assertEquals($balance, (new \enrol_wallet\local\wallet\balance_op($this->user->id))->get_valid_balance());
+        // It is not a wrong try.
+        $this->assertSame(0, $this->count_tries());
+    }
 }
